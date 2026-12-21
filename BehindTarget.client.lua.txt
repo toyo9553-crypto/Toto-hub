@@ -1,0 +1,304 @@
+--[[
+    Behind Target  |  LocalScript
+    วางไว้ที่: StarterPlayer > StarterPlayerScripts
+    - พิมพ์ชื่อผู้เล่น แล้วกด Teleport / Lock เพื่อวาร์ปไปด้านหลังและล็อคตาม
+    - ปรับระยะห่างด้วยสไลเดอร์ หรือปุ่ม + / -
+    - RightAlt = ซ่อน/แสดงเมนู
+]]
+
+local Players          = game:GetService("Players")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local LocalPlayer = Players.LocalPlayer
+
+---------------------------------------------------------------------
+-- ตั้งค่า
+---------------------------------------------------------------------
+local MIN_DISTANCE     = 2
+local MAX_DISTANCE     = 30
+local DEFAULT_DISTANCE = 5
+local HEIGHT_OFFSET    = 0      -- ปรับความสูงเพิ่ม (studs)
+
+---------------------------------------------------------------------
+-- ตัวแปรสถานะ
+---------------------------------------------------------------------
+local targetPlayer  = nil
+local distance      = DEFAULT_DISTANCE
+local followConn    = nil
+
+---------------------------------------------------------------------
+-- ฟังก์ชันช่วย
+---------------------------------------------------------------------
+local function getRoot(character)
+    return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function findPlayer(text)
+    text = string.lower(text or "")
+    if text == "" then return nil end
+
+    -- ชื่อตรงเป๊ะก่อน
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer and (string.lower(p.Name) == text or string.lower(p.DisplayName) == text) then
+            return p
+        end
+    end
+    -- ค้นหาแบบบางส่วนของชื่อ
+    for _, p in ipairs(Players:GetPlayers()) do
+        if p ~= LocalPlayer then
+            if string.find(string.lower(p.Name), text, 1, true)
+            or string.find(string.lower(p.DisplayName), text, 1, true) then
+                return p
+            end
+        end
+    end
+    return nil
+end
+
+---------------------------------------------------------------------
+-- สร้าง UI
+---------------------------------------------------------------------
+local gui = Instance.new("ScreenGui")
+gui.Name = "BehindTargetGui"
+gui.ResetOnSpawn = false
+gui.Parent = LocalPlayer:WaitForChild("PlayerGui")
+
+local frame = Instance.new("Frame")
+frame.Size = UDim2.fromOffset(260, 220)
+frame.Position = UDim2.new(0, 20, 0.5, -110)
+frame.BackgroundColor3 = Color3.fromRGB(20, 24, 36)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Parent = gui
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 12)
+
+local stroke = Instance.new("UIStroke", frame)
+stroke.Color = Color3.fromRGB(99, 102, 241)
+stroke.Thickness = 1.5
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, 0, 0, 34)
+title.BackgroundTransparency = 1
+title.Text = "Behind Target"
+title.Font = Enum.Font.GothamBold
+title.TextSize = 16
+title.TextColor3 = Color3.new(1, 1, 1)
+title.Parent = frame
+
+local nameBox = Instance.new("TextBox")
+nameBox.Size = UDim2.new(1, -24, 0, 34)
+nameBox.Position = UDim2.fromOffset(12, 40)
+nameBox.BackgroundColor3 = Color3.fromRGB(34, 40, 58)
+nameBox.PlaceholderText = "ใส่ชื่อผู้เล่น..."
+nameBox.PlaceholderColor3 = Color3.fromRGB(130, 140, 160)
+nameBox.Text = ""
+nameBox.TextColor3 = Color3.new(1, 1, 1)
+nameBox.Font = Enum.Font.Gotham
+nameBox.TextSize = 14
+nameBox.ClearTextOnFocus = false
+nameBox.Parent = frame
+Instance.new("UICorner", nameBox).CornerRadius = UDim.new(0, 8)
+
+local distLabel = Instance.new("TextLabel")
+distLabel.Size = UDim2.new(1, -24, 0, 20)
+distLabel.Position = UDim2.fromOffset(12, 84)
+distLabel.BackgroundTransparency = 1
+distLabel.TextXAlignment = Enum.TextXAlignment.Left
+distLabel.Font = Enum.Font.Gotham
+distLabel.TextSize = 13
+distLabel.TextColor3 = Color3.fromRGB(190, 198, 220)
+distLabel.Parent = frame
+
+-- สไลเดอร์
+local sliderBg = Instance.new("Frame")
+sliderBg.Size = UDim2.new(1, -100, 0, 8)
+sliderBg.Position = UDim2.fromOffset(50, 118)
+sliderBg.BackgroundColor3 = Color3.fromRGB(45, 52, 74)
+sliderBg.BorderSizePixel = 0
+sliderBg.Parent = frame
+Instance.new("UICorner", sliderBg).CornerRadius = UDim.new(1, 0)
+
+local sliderFill = Instance.new("Frame")
+sliderFill.BackgroundColor3 = Color3.fromRGB(99, 102, 241)
+sliderFill.BorderSizePixel = 0
+sliderFill.Parent = sliderBg
+Instance.new("UICorner", sliderFill).CornerRadius = UDim.new(1, 0)
+
+local knob = Instance.new("Frame")
+knob.Size = UDim2.fromOffset(16, 16)
+knob.AnchorPoint = Vector2.new(0.5, 0.5)
+knob.BackgroundColor3 = Color3.new(1, 1, 1)
+knob.BorderSizePixel = 0
+knob.Parent = sliderBg
+Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+local function makeButton(text, size, pos, color)
+    local b = Instance.new("TextButton")
+    b.Size = size
+    b.Position = pos
+    b.BackgroundColor3 = color
+    b.Text = text
+    b.TextColor3 = Color3.new(1, 1, 1)
+    b.Font = Enum.Font.GothamBold
+    b.TextSize = 14
+    b.AutoButtonColor = true
+    b.Parent = frame
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+    return b
+end
+
+local minusBtn = makeButton("-", UDim2.fromOffset(30, 28), UDim2.fromOffset(12, 108), Color3.fromRGB(45, 52, 74))
+local plusBtn  = makeButton("+", UDim2.fromOffset(30, 28), UDim2.new(1, -42, 0, 108), Color3.fromRGB(45, 52, 74))
+local goBtn    = makeButton("Teleport / Lock", UDim2.new(0.5, -16, 0, 34), UDim2.fromOffset(12, 150), Color3.fromRGB(79, 70, 229))
+local stopBtn  = makeButton("Unlock", UDim2.new(0.5, -16, 0, 34), UDim2.new(0.5, 4, 0, 150), Color3.fromRGB(70, 78, 100))
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -24, 0, 20)
+status.Position = UDim2.fromOffset(12, 192)
+status.BackgroundTransparency = 1
+status.Font = Enum.Font.Gotham
+status.TextSize = 12
+status.TextColor3 = Color3.fromRGB(150, 160, 185)
+status.Text = "สถานะ: ยังไม่ได้ล็อค"
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.Parent = frame
+
+local function setStatus(text, color)
+    status.Text = text
+    status.TextColor3 = color or Color3.fromRGB(150, 160, 185)
+end
+
+local function refreshSlider()
+    local alpha = (distance - MIN_DISTANCE) / (MAX_DISTANCE - MIN_DISTANCE)
+    sliderFill.Size = UDim2.new(alpha, 0, 1, 0)
+    knob.Position = UDim2.new(alpha, 0, 0.5, 0)
+    distLabel.Text = "ระยะห่าง: " .. tostring(distance) .. " studs"
+end
+
+local function setDistance(value)
+    distance = math.clamp(math.floor(value + 0.5), MIN_DISTANCE, MAX_DISTANCE)
+    refreshSlider()
+end
+refreshSlider()
+
+---------------------------------------------------------------------
+-- ควบคุมสไลเดอร์
+---------------------------------------------------------------------
+local dragging = false
+
+local function setFromX(x)
+    local rel = math.clamp((x - sliderBg.AbsolutePosition.X) / sliderBg.AbsoluteSize.X, 0, 1)
+    setDistance(MIN_DISTANCE + (MAX_DISTANCE - MIN_DISTANCE) * rel)
+end
+
+sliderBg.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        frame.Draggable = false
+        setFromX(input.Position.X)
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+                  or input.UserInputType == Enum.UserInputType.Touch) then
+        setFromX(input.Position.X)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+        frame.Draggable = true
+    end
+end)
+
+minusBtn.MouseButton1Click:Connect(function() setDistance(distance - 1) end)
+plusBtn.MouseButton1Click:Connect(function() setDistance(distance + 1) end)
+
+---------------------------------------------------------------------
+-- ระบบล็อคด้านหลัง
+---------------------------------------------------------------------
+local function setAutoRotate(value)
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if hum then hum.AutoRotate = value end
+end
+
+local function stopFollow()
+    if followConn then
+        followConn:Disconnect()
+        followConn = nil
+    end
+    targetPlayer = nil
+    setAutoRotate(true)
+    setStatus("สถานะ: ยังไม่ได้ล็อค")
+end
+
+local function startFollow(player)
+    stopFollow()
+    targetPlayer = player
+    setAutoRotate(false)
+    setStatus("ล็อคอยู่ที่: " .. player.DisplayName, Color3.fromRGB(110, 231, 160))
+
+    followConn = RunService.RenderStepped:Connect(function()
+        if not targetPlayer or not targetPlayer.Parent then
+            stopFollow()
+            setStatus("ผู้เล่นออกจากเกมแล้ว", Color3.fromRGB(248, 113, 113))
+            return
+        end
+
+        local myRoot     = getRoot(LocalPlayer.Character)
+        local targetRoot = getRoot(targetPlayer.Character)
+        if not myRoot or not targetRoot then
+            return -- รอตอนเกิดใหม่
+        end
+
+        setAutoRotate(false)
+
+        -- ด้านหลังของเป้าหมาย = +Z ในพื้นที่ของเขา (ด้านหน้า = -Z)
+        local behind = targetRoot.CFrame * CFrame.new(0, HEIGHT_OFFSET, distance)
+        local pos = behind.Position
+        local look = targetRoot.CFrame.LookVector
+
+        -- หันไปทางเดียวกับเป้าหมาย
+        myRoot.CFrame = CFrame.lookAt(pos, pos + Vector3.new(look.X, 0, look.Z))
+        myRoot.AssemblyLinearVelocity = Vector3.zero
+        myRoot.AssemblyAngularVelocity = Vector3.zero
+    end)
+end
+
+local function onGo()
+    local found = findPlayer(nameBox.Text)
+    if not found then
+        setStatus("ไม่พบผู้เล่นชื่อนี้", Color3.fromRGB(248, 113, 113))
+        return
+    end
+    startFollow(found)
+end
+
+goBtn.MouseButton1Click:Connect(onGo)
+nameBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then onGo() end
+end)
+stopBtn.MouseButton1Click:Connect(stopFollow)
+
+-- ซ่อน/แสดงเมนู
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    if input.KeyCode == Enum.KeyCode.RightAlt then
+        gui.Enabled = not gui.Enabled
+    end
+end)
+
+-- ถ้าตัวเราเกิดใหม่ ให้ปิด AutoRotate ต่อถ้ายังล็อคอยู่
+LocalPlayer.CharacterAdded:Connect(function()
+    if targetPlayer then
+        task.wait(0.5)
+        setAutoRotate(false)
+    end
+end)
