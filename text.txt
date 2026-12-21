@@ -1,0 +1,651 @@
+--==================================================
+-- TOTO HUB 3.7.0 (ALL-IN-ONE)
+-- แท็บ 1 หลัก     : กินน้ำ / กินหญ้า-เนื้อ / กัด-สแกน-กินน้ำ-กินอาหาร อัตโนมัติ
+-- แท็บ 2 ช่วยเล่น : ESP ผู้เล่น / ESP แถบเลือด / ESP อาหาร
+-- แท็บ 3 ผู้เล่น  : ความเร็ว / แรงโน้มถ่วง / ทะลุกำแพง
+-- แท็บ 4 ตั้งค่า  : ขนาด GUI / ขนาดตัวอักษร
+-- แท็บ 5 เพื่อน   : ไปหา / เดินตาม / ดู
+-- แท็บ 6 ขี่แข้น  : วาร์ปไปด้านหลังเป้าหมาย + ล็อคตาม (Behind Target)
+--==================================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+--==================================================
+-- SETTINGS
+--==================================================
+
+local WAIT_TIMEOUT = 3
+local BITE_INTERVAL = 0.1
+local AUTO_GAP = 0.6
+local SNIFF_INTERVAL = 1
+local DRINK_INTERVAL = 1
+local EAT_INTERVAL = 1
+
+local MIN_SPEED = 1
+local MAX_SPEED = 300
+local SPEED_STEP = 5
+
+local ESP_NEAR_DISTANCE = 50
+
+local MIN_GRAVITY = 0
+local MAX_GRAVITY = 2000
+local GRAVITY_STEP = 10
+local DEFAULT_GRAVITY = workspace.Gravity
+
+local LOGO_IMAGE = "rbxassetid://83084419596017"
+
+-- ESP อาหาร -----------------------------------------
+local FOOD_PATHS = {
+	{ "Map", "Details", "Essentials", "DownGrass" },
+}
+local FOOD_KEYWORDS = { "meat", "carcass", "corpse", "food", "fruit", "berry", "fish" }
+local FOOD_MAX_MARKERS = 10
+local FOOD_MAX_DISTANCE = 600
+local FOOD_REFRESH_SECONDS = 10
+
+-- ขี่แข้น (Behind Target) ----------------------------
+local BEHIND_MIN_DISTANCE = 2
+local BEHIND_MAX_DISTANCE = 30
+local BEHIND_DEFAULT_DISTANCE = 5
+local BEHIND_HEIGHT_OFFSET = 0
+
+-- Blue theme
+local COLOR_BG = Color3.fromRGB(10, 25, 60)
+local COLOR_MAIN = Color3.fromRGB(30, 130, 255)
+local COLOR_DARK = Color3.fromRGB(20, 60, 140)
+local COLOR_PRESS = Color3.fromRGB(120, 190, 255)
+local COLOR_LIGHT = Color3.fromRGB(150, 205, 255)
+local COLOR_WHITE = Color3.new(1, 1, 1)
+
+--==================================================
+-- CLEANUP
+--==================================================
+
+if _G.TotoMainCleanup then
+	pcall(_G.TotoMainCleanup)
+end
+
+local connections = {}
+
+local function connect(signal, callback)
+	local connection = signal:Connect(callback)
+	table.insert(connections, connection)
+	return connection
+end
+
+--==================================================
+-- GUI HELPERS
+--==================================================
+
+local function create(class, props, parent)
+	local obj = Instance.new(class)
+	for key, value in pairs(props) do
+		obj[key] = value
+	end
+	obj.Parent = parent
+	return obj
+end
+
+local function style(obj, radius)
+	create("UICorner", { CornerRadius = UDim.new(0, radius) }, obj)
+	create("UIStroke", { Color = COLOR_LIGHT, Thickness = 1.5 }, obj)
+end
+
+local function makeButton(parent, text, position, size, color)
+	local button = create("TextButton", {
+		Size = size,
+		Position = position,
+		BackgroundColor3 = color,
+		TextColor3 = COLOR_WHITE,
+		Font = Enum.Font.GothamBold,
+		TextScaled = true,
+		Text = text,
+	}, parent)
+	style(button, 10)
+	return button
+end
+
+local function makeLabel(parent, text, position, size, textSize)
+	return create("TextLabel", {
+		Size = size,
+		Position = position,
+		BackgroundTransparency = 1,
+		TextColor3 = COLOR_LIGHT,
+		Font = Enum.Font.GothamBold,
+		TextSize = textSize or 14,
+		TextWrapped = true,
+		Text = text,
+	}, parent)
+end
+
+--==================================================
+-- STATE
+--==================================================
+
+local locked = true
+local busy = false
+
+-- แท็บ 1
+local autoBite = false
+local biteToken = 0
+
+-- แท็บ 2
+local espPlayersOn = false
+local espHealthOn = false
+local espFoodOn = false
+local playerEsp = {}
+local foodCandidates = {}
+local foodMarkers = {}
+local foodToken = 0
+
+-- แท็บ 3
+local speedValue = 20
+local speedActive = false
+local gravityValue = DEFAULT_GRAVITY
+local noclipOn = false
+local noclipToken = 0
+
+-- แท็บ 5
+local followOn = false
+local followToken = 0
+local spectateOn = false
+local spectateToken = 0
+
+-- แท็บ 6: ขี่แข้น
+local behindTarget = nil
+local behindFollowConn = nil
+local behindDistance = BEHIND_DEFAULT_DISTANCE
+
+--==================================================
+-- GUI LAYOUT (6 แท็บ — แนวตั้งด้านซ้าย)
+--==================================================
+
+local gui = create("ScreenGui", {
+	Name = "TotoMain",
+	ResetOnSpawn = false,
+}, playerGui)
+
+-- ปุ่มลอย T เปิด/ปิดทั้งหมด
+local toggleGuiButton = create("TextButton", {
+	Name = "ToggleGui",
+	Size = UDim2.fromOffset(54, 54),
+	Position = UDim2.new(0, 12, 0.5, -27),
+	BackgroundColor3 = COLOR_BG,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextScaled = true,
+	Text = LOGO_IMAGE == "" and "T" or "",
+}, gui)
+style(toggleGuiButton, 8)
+
+if LOGO_IMAGE ~= "" then
+	local logo = create("ImageLabel", {
+		Name = "Logo",
+		Size = UDim2.new(1, -4, 1, -4),
+		Position = UDim2.fromOffset(2, 2),
+		BackgroundTransparency = 1,
+		ScaleType = Enum.ScaleType.Fit,
+		Image = LOGO_IMAGE,
+		Active = false,
+	}, toggleGuiButton)
+	create("UICorner", { CornerRadius = UDim.new(0, 6) }, logo)
+end
+
+-- หน้าต่างหลัก (ขยายความกว้างเป็น 404 เพื่อรองรับแท็บด้านซ้าย)
+local root = create("Frame", {
+	Name = "Root",
+	Size = UDim2.fromOffset(404, 470),
+	Position = UDim2.new(0, 72, 0.5, -235),
+	BackgroundColor3 = COLOR_BG,
+	BackgroundTransparency = 0.05,
+	ClipsDescendants = true,
+}, gui)
+style(root, 12)
+
+local rootScale = create("UIScale", { Scale = 1 }, root)
+
+-- หัวโปรแกรม
+create("TextLabel", {
+	Size = UDim2.new(1, -100, 0, 30),
+	Position = UDim2.fromOffset(12, 6),
+	BackgroundTransparency = 1,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextScaled = true,
+	Text = "TOTO HUB 3.7.0",
+}, root)
+
+local lockButton = makeButton(root, "LOCK: ON", UDim2.new(1, -86, 0, 5), UDim2.fromOffset(76, 26), COLOR_DARK)
+
+--======= แถบแท็บ (แนวตั้ง ด้านซ้าย) =======
+local tabBar = create("Frame", {
+	Name = "TabBar",
+	Size = UDim2.fromOffset(74, 380),
+	Position = UDim2.fromOffset(10, 44),
+	BackgroundTransparency = 1,
+}, root)
+
+local tabButtons = {}
+local tabPages = {}
+
+local TAB_DEFS = {
+	{ name = "หลัก",     index = 1 },
+	{ name = "ช่วยเล่น", index = 2 },
+	{ name = "ผู้เล่น",  index = 3 },
+	{ name = "ตั้งค่า",   index = 4 },
+	{ name = "เพื่อน",    index = 5 },
+	{ name = "ขี่แข้น",   index = 6 },
+}
+
+local TAB_COUNT = #TAB_DEFS
+local TAB_HEIGHT = 60
+local TAB_GAP = 4
+
+for _, def in ipairs(TAB_DEFS) do
+	tabButtons[def.index] = makeButton(
+		tabBar,
+		def.name,
+		UDim2.fromOffset(0, (def.index - 1) * (TAB_HEIGHT + TAB_GAP)),
+		UDim2.fromOffset(74, TAB_HEIGHT),
+		COLOR_DARK
+	)
+end
+
+--======= หน้าเนื้อหา (ด้านขวาของแท็บ) =======
+for index = 1, TAB_COUNT do
+	tabPages[index] = create("Frame", {
+		Name = "Page" .. index,
+		Size = UDim2.new(1, -104, 1, -50),
+		Position = UDim2.fromOffset(94, 40),
+		BackgroundTransparency = 1,
+		Visible = index == 1,
+	}, root)
+end
+
+local selectedTab = 1
+
+local function selectTab(index)
+	selectedTab = index
+	for i = 1, TAB_COUNT do
+		tabPages[i].Visible = (i == index)
+		tabButtons[i].BackgroundColor3 = (i == index) and COLOR_MAIN or COLOR_DARK
+	end
+end
+
+for index = 1, TAB_COUNT do
+	tabButtons[index].Activated:Connect(function()
+		selectTab(index)
+	end)
+end
+
+--==================================================
+-- แท็บ 1: หลัก
+--==================================================
+
+local pageMain = tabPages[1]
+
+local drinkButton = makeButton(pageMain, "กินน้ำ", UDim2.fromOffset(10, 10), UDim2.fromOffset(280, 40), COLOR_MAIN)
+local eatButton = makeButton(pageMain, "กินหญ้า/เนื้อ", UDim2.fromOffset(10, 56), UDim2.fromOffset(280, 40), COLOR_MAIN)
+local autoBiteButton = makeButton(pageMain, "กัดอัตโนมัติ: ปิด", UDim2.fromOffset(10, 106), UDim2.fromOffset(280, 34), COLOR_DARK)
+local autoSniffButton = makeButton(pageMain, "สแกนอัตโนมัติ: ปิด", UDim2.fromOffset(10, 146), UDim2.fromOffset(280, 34), COLOR_DARK)
+local autoDrinkButton = makeButton(pageMain, "กินน้ำอัตโนมัติ: ปิด", UDim2.fromOffset(10, 186), UDim2.fromOffset(280, 34), COLOR_DARK)
+local autoEatButton = makeButton(pageMain, "กินอาหารอัตโนมัติ: ปิด", UDim2.fromOffset(10, 226), UDim2.fromOffset(280, 34), COLOR_DARK)
+local statusLabel = makeLabel(pageMain, "พร้อมใช้งาน", UDim2.fromOffset(10, 268), UDim2.new(1, -20, 0, 30), 13)
+local mainHint = makeLabel(
+	pageMain,
+	"ปุ่มออโต้ = สวิตช์เปิด/ปิด กดเปิดแล้ววนซ้ำเองจนกดปิด\nปรับความเร็วการวนได้ที่หัวไฟล์ (INTERVAL ต่างๆ)",
+	UDim2.fromOffset(10, 300),
+	UDim2.new(1, -20, 0, 60),
+	12
+)
+
+--==================================================
+-- แท็บ 2: ช่วยเล่น
+--==================================================
+
+local pageAssist = tabPages[2]
+
+local espPlayersButton = makeButton(pageAssist, "ESP ผู้เล่น: ปิด", UDim2.fromOffset(10, 10), UDim2.fromOffset(280, 40), COLOR_DARK)
+local espHealthButton = makeButton(pageAssist, "ESP แถบเลือด: ปิด", UDim2.fromOffset(10, 56), UDim2.fromOffset(280, 40), COLOR_DARK)
+local espFoodButton = makeButton(pageAssist, "ESP อาหาร: ปิด", UDim2.fromOffset(10, 102), UDim2.fromOffset(280, 40), COLOR_DARK)
+local assistStatus = makeLabel(pageAssist, "", UDim2.fromOffset(10, 148), UDim2.new(1, -20, 0, 50), 12)
+
+local healthBars = {}
+
+--==================================================
+-- แท็บ 3: ผู้เล่น
+--==================================================
+
+local pagePlayer = tabPages[3]
+
+makeLabel(pagePlayer, "ความเร็วเดิน", UDim2.fromOffset(10, 8), UDim2.fromOffset(280, 22), 13)
+local speedMinus = makeButton(pagePlayer, "-", UDim2.fromOffset(10, 32), UDim2.fromOffset(45, 38), COLOR_DARK)
+
+local speedBox = create("TextBox", {
+	Name = "SpeedBox",
+	Size = UDim2.fromOffset(180, 38),
+	Position = UDim2.fromOffset(60, 32),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextScaled = true,
+	ClearTextOnFocus = false,
+	Text = tostring(speedValue),
+}, pagePlayer)
+style(speedBox, 8)
+
+local speedPlus = makeButton(pagePlayer, "+", UDim2.fromOffset(245, 32), UDim2.fromOffset(45, 38), COLOR_DARK)
+
+makeLabel(pagePlayer, "แรงโน้มถ่วง (ลด = ลอยสูงขึ้น)", UDim2.fromOffset(10, 80), UDim2.fromOffset(280, 22), 13)
+local gravityMinus = makeButton(pagePlayer, "-", UDim2.fromOffset(10, 104), UDim2.fromOffset(45, 38), COLOR_DARK)
+
+local gravityBox = create("TextBox", {
+	Name = "GravityBox",
+	Size = UDim2.fromOffset(180, 38),
+	Position = UDim2.fromOffset(60, 104),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextScaled = true,
+	ClearTextOnFocus = false,
+	Text = tostring(gravityValue),
+}, pagePlayer)
+style(gravityBox, 8)
+
+local gravityPlus = makeButton(pagePlayer, "+", UDim2.fromOffset(245, 104), UDim2.fromOffset(45, 38), COLOR_DARK)
+
+local noclipButton = makeButton(pagePlayer, "ทะลุกำแพง: ปิด", UDim2.fromOffset(10, 156), UDim2.fromOffset(280, 40), COLOR_DARK)
+local playerStatus = makeLabel(pagePlayer, "", UDim2.fromOffset(10, 204), UDim2.new(1, -20, 0, 60), 12)
+
+--==================================================
+-- แท็บ 4: ตั้งค่า
+--==================================================
+
+local pageSettings = tabPages[4]
+
+local GUI_SCALE_MIN = 0.6
+local GUI_SCALE_MAX = 1.5
+local FONT_SCALE_MIN = 0.7
+local FONT_SCALE_MAX = 1.5
+local SCALE_STEP = 0.1
+
+local guiScale = 1
+local fontScale = 1
+local fontBase = {}
+
+makeLabel(pageSettings, "ขนาด GUI", UDim2.fromOffset(10, 8), UDim2.fromOffset(280, 22), 13)
+local guiScaleMinus = makeButton(pageSettings, "-", UDim2.fromOffset(10, 32), UDim2.fromOffset(45, 38), COLOR_DARK)
+local guiScaleLabel = create("TextLabel", {
+	Size = UDim2.fromOffset(180, 38),
+	Position = UDim2.fromOffset(60, 32),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextSize = 18,
+	Text = "100%",
+}, pageSettings)
+style(guiScaleLabel, 8)
+local guiScalePlus = makeButton(pageSettings, "+", UDim2.fromOffset(245, 32), UDim2.fromOffset(45, 38), COLOR_DARK)
+
+makeLabel(pageSettings, "ขนาดตัวอักษร", UDim2.fromOffset(10, 80), UDim2.fromOffset(280, 22), 13)
+local fontScaleMinus = makeButton(pageSettings, "-", UDim2.fromOffset(10, 104), UDim2.fromOffset(45, 38), COLOR_DARK)
+local fontScaleLabel = create("TextLabel", {
+	Size = UDim2.fromOffset(180, 38),
+	Position = UDim2.fromOffset(60, 104),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextSize = 18,
+	Text = "100%",
+}, pageSettings)
+style(fontScaleLabel, 8)
+local fontScalePlus = makeButton(pageSettings, "+", UDim2.fromOffset(245, 104), UDim2.fromOffset(45, 38), COLOR_DARK)
+
+local resetScaleButton = makeButton(pageSettings, "รีเซ็ตขนาด", UDim2.fromOffset(10, 156), UDim2.fromOffset(280, 40), COLOR_DARK)
+makeLabel(
+	pageSettings,
+	"ขนาด GUI ปรับทั้งหน้าต่าง / ขนาดตัวอักษรปรับเฉพาะข้อความ\nถ้าหน้าต่างใหญ่เกินจอ ลดขนาดหรือกดปุ่มโลโก้ซ่อน",
+	UDim2.fromOffset(10, 204),
+	UDim2.new(1, -20, 0, 50),
+	12
+)
+
+--==================================================
+-- แท็บ 5: เพื่อน
+--==================================================
+
+local pageFriend = tabPages[5]
+
+local FRIEND_DISTANCE_MIN = 3
+local FRIEND_DISTANCE_MAX = 50
+local friendDistance = 5
+
+makeLabel(pageFriend, "ชื่อผู้เล่น (ชื่อบัญชีหรือชื่อที่แสดง)", UDim2.fromOffset(10, 8), UDim2.fromOffset(280, 20), 13)
+
+local friendBox = create("TextBox", {
+	Name = "FriendBox",
+	Size = UDim2.fromOffset(280, 36),
+	Position = UDim2.fromOffset(10, 30),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	PlaceholderText = "พิมพ์ชื่อเพื่อน",
+	PlaceholderColor3 = COLOR_LIGHT,
+	Font = Enum.Font.GothamBold,
+	TextSize = 16,
+	ClearTextOnFocus = false,
+	Text = "",
+}, pageFriend)
+style(friendBox, 8)
+
+makeLabel(pageFriend, "ระยะห่างจากเพื่อน (studs)", UDim2.fromOffset(10, 72), UDim2.fromOffset(280, 20), 13)
+local friendMinus = makeButton(pageFriend, "-", UDim2.fromOffset(10, 94), UDim2.fromOffset(45, 36), COLOR_DARK)
+local friendDistBox = create("TextBox", {
+	Name = "FriendDistBox",
+	Size = UDim2.fromOffset(180, 36),
+	Position = UDim2.fromOffset(60, 94),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextSize = 18,
+	ClearTextOnFocus = false,
+	Text = tostring(friendDistance),
+}, pageFriend)
+style(friendDistBox, 8)
+local friendPlus = makeButton(pageFriend, "+", UDim2.fromOffset(245, 94), UDim2.fromOffset(45, 36), COLOR_DARK)
+
+local gotoFriendButton = makeButton(pageFriend, "ไปหาเพื่อน", UDim2.fromOffset(10, 140), UDim2.fromOffset(280, 38), COLOR_MAIN)
+local followButton = makeButton(pageFriend, "ตามเพื่อน: ปิด", UDim2.fromOffset(10, 184), UDim2.fromOffset(280, 34), COLOR_DARK)
+local spectateButton = makeButton(pageFriend, "ดูเพื่อน: ปิด", UDim2.fromOffset(10, 224), UDim2.fromOffset(280, 34), COLOR_DARK)
+local friendStatus = makeLabel(pageFriend, "พิมพ์ชื่อเพื่อนก่อน แล้วเลือกปุ่มที่ต้องการ", UDim2.fromOffset(10, 266), UDim2.new(1, -20, 0, 50), 12)
+
+--==================================================
+-- แท็บ 6: ขี่แข้น (Behind Target) — UI
+--==================================================
+
+local pageBehind = tabPages[6]
+
+makeLabel(pageBehind, "ชื่อผู้เล่นเป้าหมาย (จะวาร์ปไปด้านหลัง)", UDim2.fromOffset(10, 8), UDim2.fromOffset(280, 20), 13)
+
+local behindBox = create("TextBox", {
+	Name = "BehindBox",
+	Size = UDim2.fromOffset(280, 36),
+	Position = UDim2.fromOffset(10, 30),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	PlaceholderText = "พิมพ์ชื่อผู้เล่น",
+	PlaceholderColor3 = COLOR_LIGHT,
+	Font = Enum.Font.GothamBold,
+	TextSize = 16,
+	ClearTextOnFocus = false,
+	Text = "",
+}, pageBehind)
+style(behindBox, 8)
+
+makeLabel(pageBehind, "ระยะห่างด้านหลัง (studs)", UDim2.fromOffset(10, 72), UDim2.fromOffset(280, 20), 13)
+local behindMinus = makeButton(pageBehind, "-", UDim2.fromOffset(10, 94), UDim2.fromOffset(45, 36), COLOR_DARK)
+local behindDistBox = create("TextBox", {
+	Name = "BehindDistBox",
+	Size = UDim2.fromOffset(180, 36),
+	Position = UDim2.fromOffset(60, 94),
+	BackgroundColor3 = COLOR_DARK,
+	TextColor3 = COLOR_WHITE,
+	Font = Enum.Font.GothamBold,
+	TextSize = 18,
+	ClearTextOnFocus = false,
+	Text = tostring(behindDistance),
+}, pageBehind)
+style(behindDistBox, 8)
+local behindPlus = makeButton(pageBehind, "+", UDim2.fromOffset(245, 94), UDim2.fromOffset(45, 36), COLOR_DARK)
+
+local behindGoButton = makeButton(pageBehind, "ขี่แข้น (วาร์ป + ล็อค)", UDim2.fromOffset(10, 140), UDim2.fromOffset(280, 40), COLOR_MAIN)
+local behindStopButton = makeButton(pageBehind, "ปลดล็อค", UDim2.fromOffset(10, 186), UDim2.fromOffset(280, 34), COLOR_DARK)
+local behindStatus = makeLabel(pageBehind, "สถานะ: ยังไม่ได้ล็อค", UDim2.fromOffset(10, 226), UDim2.new(1, -20, 0, 60), 12)
+
+--==================================================
+-- HELPERS
+--==================================================
+
+local function setStatus(text)
+	statusLabel.Text = text
+end
+
+local function getHumanoid()
+	local character = player.Character
+	return character and character:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRootPart()
+	local character = player.Character
+	return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function getPlayerRoot(plr)
+	local character = plr.Character
+	return character and character:FindFirstChild("HumanoidRootPart")
+end
+
+local function waitPath(start, names)
+	local current = start
+	for _, name in ipairs(names) do
+		current = current:WaitForChild(name, WAIT_TIMEOUT)
+		if not current then
+			return nil, name
+		end
+	end
+	return current
+end
+
+local function findPath(start, names)
+	local current = start
+	for _, name in ipairs(names) do
+		current = current:FindFirstChild(name)
+		if not current then
+			return nil
+		end
+	end
+	return current
+end
+
+--==================================================
+-- แท็บ 1 — ACTIONS
+--==================================================
+
+local function flash(button)
+	local original = button.BackgroundColor3
+	button.BackgroundColor3 = COLOR_PRESS
+	task.delay(0.15, function()
+		if button.Parent then
+			button.BackgroundColor3 = original
+		end
+	end)
+end
+
+local function getRemote(remoteName)
+	local character = player.Character
+	if not character then
+		return nil, "Character"
+	end
+	return waitPath(character, { "CreatureConfigs", "BaseMoveScript", "ClientRemotes", remoteName })
+end
+
+local function runAction(button, doAction)
+	if busy then return end
+	busy = true
+	flash(button)
+	task.spawn(function()
+		local ok, err = pcall(doAction)
+		if not ok then
+			setStatus("เกิดข้อผิดพลาด")
+			warn("[Toto] " .. tostring(err))
+		end
+		busy = false
+	end)
+end
+
+local function drink()
+	local remote, missing = getRemote("Drink")
+	if not remote then
+		setStatus("ไม่พบ: " .. tostring(missing))
+		return
+	end
+	remote:FireServer(true)
+	setStatus("ส่งคำสั่งกินน้ำแล้ว")
+end
+
+local function eat()
+	local remote, missing = getRemote("Eat")
+	if not remote then
+		setStatus("ไม่พบ: " .. tostring(missing))
+		return
+	end
+	local grass, missingGrass = waitPath(workspace, { "Map", "Details", "Essentials", "DownGrass", "DownGrass" })
+	if not grass then
+		setStatus("ไม่พบ: " .. tostring(missingGrass))
+		return
+	end
+	remote:FireServer(grass)
+	setStatus("ส่งคำสั่งกินแล้ว")
+end
+
+drinkButton.Activated:Connect(function() runAction(drinkButton, drink) end)
+eatButton.Activated:Connect(function() runAction(eatButton, eat) end)
+
+local function updateSwitchButton(button, textPrefix, state)
+	if state then
+		button.Text = textPrefix .. ": เปิด"
+		button.BackgroundColor3 = COLOR_MAIN
+	else
+		button.Text = textPrefix .. ": ปิด"
+		button.BackgroundColor3 = COLOR_DARK
+	end
+end
+
+local function setAutoBite(state)
+	autoBite = state
+	biteToken += 1
+	local token = biteToken
+
+	updateSwitchButton(autoBiteButton, "กัดอัตโนมัติ", autoBite)
+
+	if not state then
+		setStatus("หยุดกัดอัตโนมัติแล้ว")
+		return
+	end
+
+	setStatus("กัดอัตโนมัติ: เปิด")
+
+	task.spawn(function()
+		local remote
+		while autoBite and token == biteToken do
+			if not remote or not remote.Parent then
+				local missing
+				remote, missing = getRemote("AOE")
+				if not remote then
+					setStatus("รอตัวละคร... (ไม่พบ: " .. tostring(missing) .. ")")
+				elseif autoBite and token == biteToken then
+					setStatus("กัดอัตโนมัติ: เปิด")
