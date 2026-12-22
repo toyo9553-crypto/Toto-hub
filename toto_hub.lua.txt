@@ -1,0 +1,600 @@
+--[[
+    TOTO HUB
+    Logo ID: 83084419596017
+    - Follow a player (Behind / Above Head / Under Feet) + auto noclip
+    - Player list + profile card
+    - Fun: WalkSpeed / JumpPower / Gravity
+    - Settings: GUI scale, font size
+    - Draggable square mobile button (RightShift on PC)
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local LP = Players.LocalPlayer
+
+local LOGO = "rbxassetid://83084419596017"
+local C = {
+	bg = Color3.fromRGB(20, 20, 26),
+	top = Color3.fromRGB(28, 28, 38),
+	panel = Color3.fromRGB(30, 30, 40),
+	accent = Color3.fromRGB(140, 90, 255),
+	green = Color3.fromRGB(46, 204, 113),
+	gray = Color3.fromRGB(95, 95, 105),
+	text = Color3.fromRGB(235, 235, 240),
+	dim = Color3.fromRGB(150, 150, 165),
+}
+
+local ORIGINAL = { speed = 16, jump = 50, gravity = Workspace.Gravity }
+
+-- ========== GUI parent ==========
+local function getParent()
+	local ok, res = pcall(function()
+		return (gethui and gethui()) or game:GetService("CoreGui")
+	end)
+	if ok and res then return res end
+	return LP:WaitForChild("PlayerGui")
+end
+local guiParent = getParent()
+for _, v in ipairs(guiParent:GetChildren()) do
+	if v.Name == "TotoHub" then v:Destroy() end
+end
+
+local conns = {}
+local function connect(sig, fn)
+	local c = sig:Connect(fn)
+	conns[#conns + 1] = c
+	return c
+end
+
+-- ========== helpers ==========
+local function new(class, props, kids)
+	local o = Instance.new(class)
+	local parent
+	for k, v in pairs(props or {}) do
+		if k == "Parent" then parent = v else o[k] = v end
+	end
+	for _, c in ipairs(kids or {}) do c.Parent = o end
+	if parent then o.Parent = parent end
+	return o
+end
+
+local function corner(o, r)
+	return new("UICorner", { CornerRadius = UDim.new(0, r or 8), Parent = o })
+end
+
+local texts = {}
+local fontScale = 1
+local function reg(o)
+	texts[#texts + 1] = { o = o, base = o.TextSize }
+	o.TextSize = math.floor(o.TextSize * fontScale + 0.5)
+end
+local function applyFont()
+	local alive = {}
+	for _, t in ipairs(texts) do
+		if t.o.Parent then
+			t.o.TextSize = math.floor(t.base * fontScale + 0.5)
+			alive[#alive + 1] = t
+		end
+	end
+	texts = alive
+end
+
+local function label(parent, str, size, props)
+	local t = new("TextLabel", {
+		BackgroundTransparency = 1, Text = str, TextSize = size,
+		Font = Enum.Font.GothamMedium, TextColor3 = C.text,
+		TextXAlignment = Enum.TextXAlignment.Left, Parent = parent,
+	})
+	for k, v in pairs(props or {}) do t[k] = v end
+	reg(t)
+	return t
+end
+
+local function button(parent, str, size, color, cb, props)
+	local b = new("TextButton", {
+		Text = str, TextSize = size, Font = Enum.Font.GothamBold,
+		TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = color,
+		BorderSizePixel = 0, AutoButtonColor = true, Parent = parent,
+	})
+	for k, v in pairs(props or {}) do b[k] = v end
+	corner(b, 8)
+	reg(b)
+	if cb then b.MouseButton1Click:Connect(cb) end
+	return b
+end
+
+local thumbCache = {}
+local function thumb(userId, ttype, size, img)
+	local key = userId .. tostring(ttype)
+	if thumbCache[key] then img.Image = thumbCache[key] return end
+	task.spawn(function()
+		local ok, url = pcall(function()
+			return Players:GetUserThumbnailAsync(userId, ttype, size)
+		end)
+		if ok and url then
+			thumbCache[key] = url
+			if img.Parent then img.Image = url end
+		end
+	end)
+end
+
+-- ========== state ==========
+local state = { on = false, distance = 5, mode = "Behind" }
+local target = nil
+local fun = { speed = false, jump = false, gravity = false, speedV = 16, jumpV = 50, gravV = ORIGINAL.gravity }
+local savedCollide = {}
+
+-- ========== window ==========
+local gui = new("ScreenGui", {
+	Name = "TotoHub", ResetOnSpawn = false, DisplayOrder = 999,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true,
+})
+local ok = pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+gui.Parent = guiParent
+
+local win = new("Frame", {
+	Name = "Window", AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.fromOffset(480, 360),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = gui,
+})
+corner(win, 14)
+new("UIStroke", { Color = Color3.fromRGB(60, 60, 80), Thickness = 1, Parent = win })
+local uiScale = new("UIScale", { Scale = 1, Parent = win })
+
+local function makeDraggable(handle, targetObj, getScale)
+	local dragging, start, startPos = false, nil, nil
+	local info = { moved = false }
+	handle.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			info.moved = false
+			start = i.Position
+			startPos = targetObj.Position
+			i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	connect(UIS.InputChanged, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			local d = i.Position - start
+			if d.Magnitude > 6 then info.moved = true end
+			if info.moved then
+				local s = getScale and getScale() or 1
+				targetObj.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X / s, startPos.Y.Scale, startPos.Y.Offset + d.Y / s)
+			end
+		end
+	end)
+	return info
+end
+
+-- title bar
+local titleBar = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = win })
+corner(titleBar, 14)
+new("Frame", { Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = titleBar })
+local logoImg = new("ImageLabel", { Position = UDim2.fromOffset(8, 6), Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, Image = LOGO, Parent = titleBar })
+corner(logoImg, 6)
+label(titleBar, "TOTO HUB", 16, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0, 100, 1, 0), Font = Enum.Font.GothamBlack })
+local statusLbl = label(titleBar, "Ready", 11, { Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -210, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+makeDraggable(titleBar, win, function() return uiScale.Scale end)
+
+local function notify(msg) statusLbl.Text = msg end
+
+button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -62, 0, 6), Size = UDim2.fromOffset(24, 24) })
+local closeBtn = button(titleBar, "X", 13, Color3.fromRGB(220, 70, 70), nil, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
+
+-- tabs
+local pages, tabBtns = {}, {}
+local function showPage(n)
+	for k, p in pairs(pages) do p.Visible = (k == n) end
+	for k, b in pairs(tabBtns) do b.BackgroundColor3 = (k == n) and C.accent or C.panel end
+end
+local tabNames = { "Main", "Players", "Fun", "Settings" }
+for i, n in ipairs(tabNames) do
+	tabBtns[n] = button(win, n, 13, C.panel, function() showPage(n) end, {
+		Position = UDim2.new((i - 1) / 4, (i == 1) and 10 or 3, 0, 42),
+		Size = UDim2.new(0.25, (i == 1 or i == 4) and -13 or -6, 0, 28),
+	})
+end
+
+local function scrollPage(name)
+	local s = new("ScrollingFrame", {
+		BackgroundTransparency = 1, BorderSizePixel = 0,
+		Position = UDim2.new(0, 10, 0, 76), Size = UDim2.new(1, -20, 1, -128),
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3, Visible = false, Parent = win,
+	})
+	new("UIListLayout", { Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder, Parent = s })
+	new("UIPadding", { PaddingRight = UDim.new(0, 6), Parent = s })
+	pages[name] = s
+	return s
+end
+
+-- slider
+local function slider(parent, name, min, max, def, step, fmt, cb)
+	local h = new("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = parent })
+	local lbl = label(h, "", 13, { Size = UDim2.new(1, 0, 0, 18) })
+	local bar = new("Frame", { Position = UDim2.new(0, 0, 0, 27), Size = UDim2.new(1, 0, 0, 8), BackgroundColor3 = Color3.fromRGB(50, 50, 62), BorderSizePixel = 0, Parent = h })
+	corner(bar, 4)
+	local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = bar })
+	corner(fill, 4)
+	local knob = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(16, 16), Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = bar })
+	corner(knob, 8)
+	local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 24), Parent = h })
+	local val = def
+	local api = {}
+	function api.set(v, fire)
+		v = math.clamp(math.floor(v / step + 0.5) * step, min, max)
+		val = v
+		local a = (v - min) / (max - min)
+		fill.Size = UDim2.new(a, 0, 1, 0)
+		knob.Position = UDim2.new(a, 0, 0.5, 0)
+		lbl.Text = name .. ": " .. string.format(fmt, v)
+		if fire and cb then cb(v) end
+	end
+	local dragging = false
+	local function fromX(x)
+		local a = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+		api.set(min + (max - min) * a, true)
+	end
+	hit.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			if parent:IsA("ScrollingFrame") then parent.ScrollingEnabled = false end
+			fromX(i.Position.X)
+		end
+	end)
+	connect(UIS.InputChanged, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			fromX(i.Position.X)
+		end
+	end)
+	connect(UIS.InputEnded, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			if parent:IsA("ScrollingFrame") then parent.ScrollingEnabled = true end
+		end
+	end)
+	api.set(def, false)
+	return api
+end
+
+-- ========== MAIN page ==========
+local main = scrollPage("Main")
+
+local nameRow = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Parent = main })
+local nameBox = new("TextBox", {
+	Size = UDim2.new(1, -86, 1, 0), BackgroundColor3 = C.panel, BorderSizePixel = 0,
+	PlaceholderText = "Type player name...", Text = "", ClearTextOnFocus = false,
+	TextColor3 = C.text, PlaceholderColor3 = C.dim, Font = Enum.Font.GothamMedium,
+	TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = nameRow,
+})
+corner(nameBox, 8)
+new("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = nameBox })
+reg(nameBox)
+
+local mainCard = new("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundColor3 = C.panel, BorderSizePixel = 0, Parent = main })
+corner(mainCard, 10)
+local mAv = new("ImageLabel", { Position = UDim2.fromOffset(6, 6), Size = UDim2.fromOffset(46, 46), BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Image = "", Parent = mainCard })
+corner(mAv, 10)
+local mName = label(mainCard, "No target", 15, { Position = UDim2.fromOffset(60, 8), Size = UDim2.new(1, -66, 0, 20), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+local mSub = label(mainCard, "Select a player", 12, { Position = UDim2.fromOffset(60, 30), Size = UDim2.new(1, -66, 0, 18), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+
+slider(main, "Distance", 1, 30, state.distance, 0.5, "%.1f studs", function(v) state.distance = v end)
+
+local modeRow = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Parent = main })
+local modeBtns = {}
+local modes = { { "Behind", "Behind" }, { "Above", "Above Head" }, { "Under", "Under Feet" } }
+local function setMode(m)
+	state.mode = m
+	for k, b in pairs(modeBtns) do b.BackgroundColor3 = (k == m) and C.accent or C.panel end
+end
+for i, m in ipairs(modes) do
+	modeBtns[m[1]] = button(modeRow, m[2], 13, C.panel, function() setMode(m[1]) end, {
+		Position = UDim2.new((i - 1) / 3, (i == 1) and 0 or 3, 0, 0),
+		Size = UDim2.new(1 / 3, (i == 2) and -6 or -3, 1, 0),
+	})
+end
+setMode("Behind")
+
+-- ========== PLAYERS page ==========
+local plPage = new("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 76), Size = UDim2.new(1, -20, 1, -128), Visible = false, Parent = win })
+pages["Players"] = plPage
+local listTitle = label(plPage, "Players in server: 0", 12, { Size = UDim2.new(0.48, 0, 0, 18), TextColor3 = C.dim })
+local listFrame = new("ScrollingFrame", {
+	Position = UDim2.new(0, 0, 0, 22), Size = UDim2.new(0.48, 0, 1, -22), BackgroundTransparency = 1,
+	BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = plPage,
+})
+new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = listFrame })
+
+local prof = new("ScrollingFrame", {
+	Position = UDim2.new(0.5, 0, 0, 0), Size = UDim2.new(0.5, 0, 1, 0), BackgroundColor3 = C.panel,
+	BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = plPage,
+})
+corner(prof, 10)
+new("UIListLayout", { Padding = UDim.new(0, 4), HorizontalAlignment = Enum.HorizontalAlignment.Center, SortOrder = Enum.SortOrder.LayoutOrder, Parent = prof })
+new("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), Parent = prof })
+local pAv = new("ImageLabel", { Size = UDim2.fromOffset(70, 70), BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Parent = prof })
+corner(pAv, 12)
+local pName = label(prof, "No player", 14, { Size = UDim2.new(1, 0, 0, 18), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+local pUser = label(prof, "-", 12, { Size = UDim2.new(1, 0, 0, 16), TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+local pInfo = label(prof, "", 12, { Size = UDim2.new(1, 0, 0, 80), TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true })
+local pSelect = button(prof, "Set as Target", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 28) })
+
+-- ========== target handling ==========
+local entries = {}
+local selectTarget
+
+local function refreshCards()
+	if target and target.Parent then
+		mName.Text = target.DisplayName
+		mSub.Text = "@" .. target.Name
+		thumb(target.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100, mAv)
+		pName.Text = target.DisplayName
+		pUser.Text = "@" .. target.Name
+		thumb(target.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150, pAv)
+	else
+		mName.Text = "No target"
+		mSub.Text = "Select a player"
+		mAv.Image = ""
+		pName.Text = "No player"
+		pUser.Text = "-"
+		pAv.Image = ""
+		pInfo.Text = ""
+	end
+	for p, b in pairs(entries) do
+		b.BackgroundColor3 = (p == target) and Color3.fromRGB(70, 50, 130) or C.panel
+	end
+end
+
+local function updateInfo()
+	if not (target and target.Parent) then return end
+	local ch = target.Character
+	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	local myHrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+	local dist = (hrp and myHrp) and string.format("%.0f studs", (hrp.Position - myHrp.Position).Magnitude) or "-"
+	local hp = hum and string.format("%d / %d", hum.Health, hum.MaxHealth) or "-"
+	pInfo.Text = string.format("ID: %d\nAccount age: %d days\nHealth: %s\nDistance: %s\nTeam: %s",
+		target.UserId, target.AccountAge, hp, dist, target.Team and target.Team.Name or "None")
+end
+
+function selectTarget(p)
+	target = p
+	if p then nameBox.Text = p.Name end
+	refreshCards()
+	updateInfo()
+end
+
+local function findPlayer(q)
+	q = q:lower():gsub("^%s+", ""):gsub("%s+$", "")
+	if q == "" then return nil end
+	local best
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP then
+			local n, d = p.Name:lower(), p.DisplayName:lower()
+			if n == q or d == q then return p end
+			if not best and (n:sub(1, #q) == q or d:sub(1, #q) == q) then best = p end
+		end
+	end
+	if best then return best end
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP and (p.Name:lower():find(q, 1, true) or p.DisplayName:lower():find(q, 1, true)) then return p end
+	end
+end
+
+local function doSelectFromBox()
+	local p = findPlayer(nameBox.Text)
+	if p then
+		selectTarget(p)
+		notify("Target: " .. p.DisplayName)
+	else
+		notify("Player not found")
+	end
+end
+button(nameRow, "Select", 13, C.accent, doSelectFromBox, { Position = UDim2.new(1, -80, 0, 0), Size = UDim2.fromOffset(80, 32) })
+nameBox.FocusLost:Connect(function(enter) if enter then doSelectFromBox() end end)
+pSelect.MouseButton1Click:Connect(function()
+	if target then notify("Target: " .. target.DisplayName) end
+end)
+
+local function rebuildList()
+	for _, c in ipairs(listFrame:GetChildren()) do
+		if c:IsA("GuiButton") then c:Destroy() end
+	end
+	entries = {}
+	local n = 0
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP then
+			n += 1
+			local b = new("TextButton", { Text = "", Size = UDim2.new(1, -4, 0, 40), BackgroundColor3 = C.panel, BorderSizePixel = 0, AutoButtonColor = true, Parent = listFrame })
+			corner(b, 8)
+			local img = new("ImageLabel", { Position = UDim2.fromOffset(4, 4), Size = UDim2.fromOffset(32, 32), BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Parent = b })
+			corner(img, 8)
+			thumb(p.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48, img)
+			label(b, p.DisplayName, 12, { Position = UDim2.fromOffset(42, 4), Size = UDim2.new(1, -46, 0, 16), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+			label(b, "@" .. p.Name, 11, { Position = UDim2.fromOffset(42, 20), Size = UDim2.new(1, -46, 0, 14), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+			b.MouseButton1Click:Connect(function() selectTarget(p) end)
+			entries[p] = b
+		end
+	end
+	listTitle.Text = "Players in server: " .. n
+	refreshCards()
+end
+
+-- ========== FUN page ==========
+local funPage = scrollPage("Fun")
+local sSpeed, sJump, sGrav
+sSpeed = slider(funPage, "Walk Speed", 16, 300, 16, 1, "%d", function(v) fun.speed = true fun.speedV = v end)
+sJump = slider(funPage, "Jump Power", 50, 400, 50, 1, "%d", function(v) fun.jump = true fun.jumpV = v end)
+sGrav = slider(funPage, "Gravity", 0, 400, math.floor(ORIGINAL.gravity), 1, "%d", function(v) fun.gravity = true fun.gravV = v end)
+local function resetFun()
+	fun.speed, fun.jump, fun.gravity = false, false, false
+	local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		hum.WalkSpeed = ORIGINAL.speed
+		if hum.UseJumpPower then hum.JumpPower = ORIGINAL.jump else hum.JumpHeight = 7.2 end
+	end
+	Workspace.Gravity = ORIGINAL.gravity
+	sSpeed.set(16, false) sJump.set(50, false) sGrav.set(math.floor(ORIGINAL.gravity), false)
+	notify("Fun reset")
+end
+button(funPage, "Reset All", 13, C.gray, resetFun, { Size = UDim2.new(1, 0, 0, 30) })
+label(funPage, "Move a slider to activate that mod.", 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.dim })
+
+-- ========== SETTINGS page ==========
+local setPage = scrollPage("Settings")
+slider(setPage, "GUI Scale", 0.6, 1.4, 1, 0.05, "%.2f", function(v) uiScale.Scale = v end)
+slider(setPage, "Font Size", 10, 22, 14, 1, "%d", function(v) fontScale = v / 14 applyFont() end)
+label(setPage, "RightShift = hide / show menu", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+button(setPage, "Destroy GUI", 13, Color3.fromRGB(220, 70, 70), function() end, { Size = UDim2.new(1, 0, 0, 30), Name = "DestroyBtn" })
+
+-- ========== FOLLOW toggle bar (single bar) ==========
+local bar = new("TextButton", {
+	Position = UDim2.new(0, 10, 1, -46), Size = UDim2.new(1, -20, 0, 36),
+	BackgroundColor3 = C.gray, BorderSizePixel = 0, AutoButtonColor = false,
+	Text = "FOLLOW  •  OFF", TextSize = 15, Font = Enum.Font.GothamBlack,
+	TextColor3 = Color3.new(1, 1, 1), Parent = win,
+})
+corner(bar, 10)
+reg(bar)
+
+local function restoreCollide()
+	for p in pairs(savedCollide) do
+		if p.Parent then p.CanCollide = true end
+	end
+	savedCollide = {}
+end
+
+local function setFollow(on)
+	if on then
+		if not (target and target.Parent) then
+			notify("Select a player first")
+			return
+		end
+		notify("Following " .. target.DisplayName)
+	else
+		restoreCollide()
+		local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+		if hum then hum.PlatformStand = false end
+		notify("Stopped")
+	end
+	state.on = on
+	bar.Text = on and "FOLLOW  •  ON" or "FOLLOW  •  OFF"
+	TweenService:Create(bar, TweenInfo.new(0.25), { BackgroundColor3 = on and C.green or C.gray }):Play()
+end
+bar.MouseButton1Click:Connect(function() setFollow(not state.on) end)
+
+-- ========== main loops ==========
+-- noclip while following
+connect(RunService.Stepped, function()
+	if not state.on then return end
+	local ch = LP.Character
+	if not ch then return end
+	for _, p in ipairs(ch:GetDescendants()) do
+		if p:IsA("BasePart") and p.CanCollide then
+			savedCollide[p] = true
+			p.CanCollide = false
+		end
+	end
+end)
+
+-- lock to target
+connect(RunService.RenderStepped, function()
+	if not state.on then return end
+	if not (target and target.Parent) then
+		setFollow(false)
+		notify("Target left the server")
+		return
+	end
+	local tHrp = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
+	local ch = LP.Character
+	local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+	if not (tHrp and hrp) then return end
+	local hum = ch:FindFirstChildOfClass("Humanoid")
+	if hum then hum.PlatformStand = true end
+
+	local base = tHrp.CFrame
+	local off
+	if state.mode == "Behind" then
+		off = CFrame.new(0, 0, state.distance)
+	elseif state.mode == "Above" then
+		off = CFrame.new(0, state.distance, 0)
+	else
+		off = CFrame.new(0, -state.distance, 0)
+	end
+	local pos = (base * off).Position
+	hrp.CFrame = CFrame.lookAt(pos, pos + base.LookVector)
+	hrp.AssemblyLinearVelocity = Vector3.zero
+	hrp.AssemblyAngularVelocity = Vector3.zero
+end)
+
+-- fun mods
+connect(RunService.Heartbeat, function()
+	local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
+	if hum then
+		if fun.speed then hum.WalkSpeed = fun.speedV end
+		if fun.jump then
+			if hum.UseJumpPower then
+				hum.JumpPower = fun.jumpV
+			else
+				hum.JumpHeight = (fun.jumpV ^ 2) / (2 * Workspace.Gravity)
+			end
+		end
+	end
+	if fun.gravity then Workspace.Gravity = fun.gravV end
+end)
+
+-- live profile update
+task.spawn(function()
+	while gui.Parent do
+		if pages["Players"].Visible then updateInfo() end
+		task.wait(0.5)
+	end
+end)
+
+connect(Players.PlayerAdded, function() task.defer(rebuildList) end)
+connect(Players.PlayerRemoving, function(p)
+	if p == target then
+		if state.on then setFollow(false) end
+		selectTarget(nil)
+	end
+	task.defer(rebuildList)
+end)
+
+-- ========== mobile button (draggable square) ==========
+local fab = new("ImageButton", {
+	Name = "TotoButton", Position = UDim2.new(0, 20, 0.5, -26), Size = UDim2.fromOffset(52, 52),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0, Image = LOGO, ScaleType = Enum.ScaleType.Fit,
+	AutoButtonColor = false, Parent = gui,
+})
+corner(fab, 10)
+new("UIStroke", { Color = C.accent, Thickness = 2, Parent = fab })
+local fabInfo = makeDraggable(fab, fab, function() return 1 end)
+fab.MouseButton1Click:Connect(function()
+	if fabInfo.moved then return end
+	win.Visible = not win.Visible
+end)
+
+connect(UIS.InputBegan, function(i, gp)
+	if gp then return end
+	if i.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
+end)
+
+-- destroy
+local function destroyAll()
+	setFollow(false)
+	resetFun()
+	for _, c in ipairs(conns) do c:Disconnect() end
+	gui:Destroy()
+end
+closeBtn.MouseButton1Click:Connect(destroyAll)
+setPage.DestroyBtn.MouseButton1Click:Connect(destroyAll)
+
+-- init
+rebuildList()
+showPage("Main")
+notify("Ready")
