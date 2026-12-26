@@ -1,7 +1,7 @@
 --[[
     TOTO HUB
     Logo ID: 83084419596017
-    - Follow a player (Behind / Above Head / Under Feet) + auto noclip
+    - Follow a player (ด้านหลัง / บนหัว / ใต้เท้า / หมุนวน) + auto noclip
     - Player list + profile card
     - Fun: WalkSpeed / JumpPower / Gravity
     - Settings: GUI scale, font size
@@ -122,7 +122,7 @@ local function thumb(userId, ttype, size, img)
 end
 
 -- ========== state ==========
-local state = { on = false, distance = 5, mode = "Behind" }
+local state = { on = false, distance = 5, mode = "Behind", orbitSpeed = 60, orbitAngle = 0 }
 local target = nil
 local fun = { speed = false, jump = false, gravity = false, speedV = 16, jumpV = 50, gravV = ORIGINAL.gravity }
 local savedCollide = {}
@@ -171,20 +171,19 @@ local function makeDraggable(handle, targetObj, getScale)
 	return info
 end
 
--- title bar
+-- title bar (ปุ่ม X ถูกเอาออก — เหลือแค่ปุ่มย่อ "-")
 local titleBar = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = win })
 corner(titleBar, 14)
 new("Frame", { Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = titleBar })
 local logoImg = new("ImageLabel", { Position = UDim2.fromOffset(8, 6), Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, Image = LOGO, Parent = titleBar })
 corner(logoImg, 6)
 label(titleBar, "TOTO HUB", 16, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0, 100, 1, 0), Font = Enum.Font.GothamBlack })
-local statusLbl = label(titleBar, "Ready", 11, { Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -210, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+local statusLbl = label(titleBar, "พร้อมใช้งาน", 11, { Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -210, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
 makeDraggable(titleBar, win, function() return uiScale.Scale end)
 
 local function notify(msg) statusLbl.Text = msg end
 
-button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -62, 0, 6), Size = UDim2.fromOffset(24, 24) })
-local closeBtn = button(titleBar, "X", 13, Color3.fromRGB(220, 70, 70), nil, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
+button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
 
 -- tabs
 local pages, tabBtns = {}, {}
@@ -192,9 +191,14 @@ local function showPage(n)
 	for k, p in pairs(pages) do p.Visible = (k == n) end
 	for k, b in pairs(tabBtns) do b.BackgroundColor3 = (k == n) and C.accent or C.panel end
 end
-local tabNames = { "Main", "Players", "Fun", "Settings" }
-for i, n in ipairs(tabNames) do
-	tabBtns[n] = button(win, n, 13, C.panel, function() showPage(n) end, {
+local tabDefs = {
+	{ "Main", "หลัก" },
+	{ "Players", "ผู้เล่น" },
+	{ "Fun", "สนุก" },
+	{ "Settings", "ตั้งค่า" },
+}
+for i, t in ipairs(tabDefs) do
+	tabBtns[t[1]] = button(win, t[2], 13, C.panel, function() showPage(t[1]) end, {
 		Position = UDim2.new((i - 1) / 4, (i == 1) and 10 or 3, 0, 42),
 		Size = UDim2.new(0.25, (i == 1 or i == 4) and -13 or -6, 0, 28),
 	})
@@ -213,7 +217,7 @@ local function scrollPage(name)
 	return s
 end
 
--- slider
+-- slider (เพิ่ม api.frame เพื่อซ่อน/แสดงได้)
 local function slider(parent, name, min, max, def, step, fmt, cb)
 	local h = new("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = parent })
 	local lbl = label(h, "", 13, { Size = UDim2.new(1, 0, 0, 18) })
@@ -225,7 +229,7 @@ local function slider(parent, name, min, max, def, step, fmt, cb)
 	corner(knob, 8)
 	local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 24), Parent = h })
 	local val = def
-	local api = {}
+	local api = { frame = h }
 	function api.set(v, fire)
 		v = math.clamp(math.floor(v / step + 0.5) * step, min, max)
 		val = v
@@ -268,7 +272,7 @@ local main = scrollPage("Main")
 local nameRow = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Parent = main })
 local nameBox = new("TextBox", {
 	Size = UDim2.new(1, -86, 1, 0), BackgroundColor3 = C.panel, BorderSizePixel = 0,
-	PlaceholderText = "Type player name...", Text = "", ClearTextOnFocus = false,
+	PlaceholderText = "พิมพ์ชื่อผู้เล่น...", Text = "", ClearTextOnFocus = false,
 	TextColor3 = C.text, PlaceholderColor3 = C.dim, Font = Enum.Font.GothamMedium,
 	TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left, Parent = nameRow,
 })
@@ -280,30 +284,46 @@ local mainCard = new("Frame", { Size = UDim2.new(1, 0, 0, 58), BackgroundColor3 
 corner(mainCard, 10)
 local mAv = new("ImageLabel", { Position = UDim2.fromOffset(6, 6), Size = UDim2.fromOffset(46, 46), BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Image = "", Parent = mainCard })
 corner(mAv, 10)
-local mName = label(mainCard, "No target", 15, { Position = UDim2.fromOffset(60, 8), Size = UDim2.new(1, -66, 0, 20), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
-local mSub = label(mainCard, "Select a player", 12, { Position = UDim2.fromOffset(60, 30), Size = UDim2.new(1, -66, 0, 18), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+local mName = label(mainCard, "ยังไม่ได้เลือกเป้าหมาย", 15, { Position = UDim2.fromOffset(60, 8), Size = UDim2.new(1, -66, 0, 20), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+local mSub = label(mainCard, "เลือกผู้เล่น", 12, { Position = UDim2.fromOffset(60, 30), Size = UDim2.new(1, -66, 0, 18), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
 
-slider(main, "Distance", 1, 30, state.distance, 0.5, "%.1f studs", function(v) state.distance = v end)
+slider(main, "ระยะห่าง", 1, 30, state.distance, 0.5, "%.1f studs", function(v) state.distance = v end)
 
 local modeRow = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Parent = main })
 local modeBtns = {}
-local modes = { { "Behind", "Behind" }, { "Above", "Above Head" }, { "Under", "Under Feet" } }
+local modes = { { "Behind", "ด้านหลัง" }, { "Above", "บนหัว" }, { "Under", "ใต้เท้า" }, { "Orbit", "หมุนวน" } }
+local orbitSlider
+
 local function setMode(m)
 	state.mode = m
 	for k, b in pairs(modeBtns) do b.BackgroundColor3 = (k == m) and C.accent or C.panel end
+	if orbitSlider then
+		if m == "Orbit" then
+			orbitSlider.frame.Visible = true
+			orbitSlider.frame.Size = UDim2.new(1, 0, 0, 42)
+		else
+			orbitSlider.frame.Visible = false
+			orbitSlider.frame.Size = UDim2.new(1, 0, 0, 0)
+		end
+	end
 end
+
 for i, m in ipairs(modes) do
 	modeBtns[m[1]] = button(modeRow, m[2], 13, C.panel, function() setMode(m[1]) end, {
-		Position = UDim2.new((i - 1) / 3, (i == 1) and 0 or 3, 0, 0),
-		Size = UDim2.new(1 / 3, (i == 2) and -6 or -3, 1, 0),
+		Position = UDim2.new((i - 1) / 4, (i == 1) and 0 or 3, 0, 0),
+		Size = UDim2.new(1 / 4, (i == 1 or i == 4) and -3 or -6, 1, 0),
 	})
 end
 setMode("Behind")
 
+-- สไลเดอร์ความเร็วหมุน (ซ่อนไว้ก่อน — แสดงเฉพาะตอนเลือกโหมด "หมุนวน")
+orbitSlider = slider(main, "ความเร็วหมุน", 10, 360, 60, 5, "%d°/วิ", function(v) state.orbitSpeed = v end)
+orbitSlider.frame.Visible = false
+orbitSlider.frame.Size = UDim2.new(1, 0, 0, 0)
 -- ========== PLAYERS page ==========
 local plPage = new("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0, 10, 0, 76), Size = UDim2.new(1, -20, 1, -128), Visible = false, Parent = win })
 pages["Players"] = plPage
-local listTitle = label(plPage, "Players in server: 0", 12, { Size = UDim2.new(0.48, 0, 0, 18), TextColor3 = C.dim })
+local listTitle = label(plPage, "ผู้เล่นในเซิร์ฟเวอร์: 0", 12, { Size = UDim2.new(0.48, 0, 0, 18), TextColor3 = C.dim })
 local listFrame = new("ScrollingFrame", {
 	Position = UDim2.new(0, 0, 0, 22), Size = UDim2.new(0.48, 0, 1, -22), BackgroundTransparency = 1,
 	BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, Parent = plPage,
@@ -319,10 +339,10 @@ new("UIListLayout", { Padding = UDim.new(0, 4), HorizontalAlignment = Enum.Horiz
 new("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6), PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6), Parent = prof })
 local pAv = new("ImageLabel", { Size = UDim2.fromOffset(70, 70), BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Parent = prof })
 corner(pAv, 12)
-local pName = label(prof, "No player", 14, { Size = UDim2.new(1, 0, 0, 18), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+local pName = label(prof, "ยังไม่มีผู้เล่น", 14, { Size = UDim2.new(1, 0, 0, 18), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
 local pUser = label(prof, "-", 12, { Size = UDim2.new(1, 0, 0, 16), TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
 local pInfo = label(prof, "", 12, { Size = UDim2.new(1, 0, 0, 80), TextYAlignment = Enum.TextYAlignment.Top, TextWrapped = true })
-local pSelect = button(prof, "Set as Target", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 28) })
+local pSelect = button(prof, "ตั้งเป็นเป้าหมาย", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 28) })
 
 -- ========== target handling ==========
 local entries = {}
@@ -337,10 +357,10 @@ local function refreshCards()
 		pUser.Text = "@" .. target.Name
 		thumb(target.UserId, Enum.ThumbnailType.AvatarBust, Enum.ThumbnailSize.Size150x150, pAv)
 	else
-		mName.Text = "No target"
-		mSub.Text = "Select a player"
+		mName.Text = "ยังไม่ได้เลือกเป้าหมาย"
+		mSub.Text = "เลือกผู้เล่น"
 		mAv.Image = ""
-		pName.Text = "No player"
+		pName.Text = "ยังไม่มีผู้เล่น"
 		pUser.Text = "-"
 		pAv.Image = ""
 		pInfo.Text = ""
@@ -358,8 +378,8 @@ local function updateInfo()
 	local myHrp = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
 	local dist = (hrp and myHrp) and string.format("%.0f studs", (hrp.Position - myHrp.Position).Magnitude) or "-"
 	local hp = hum and string.format("%d / %d", hum.Health, hum.MaxHealth) or "-"
-	pInfo.Text = string.format("ID: %d\nAccount age: %d days\nHealth: %s\nDistance: %s\nTeam: %s",
-		target.UserId, target.AccountAge, hp, dist, target.Team and target.Team.Name or "None")
+	pInfo.Text = string.format("ID: %d\nอายุบัญชี: %d วัน\nพลังชีวิต: %s\nระยะ: %s\nทีม: %s",
+		target.UserId, target.AccountAge, hp, dist, target.Team and target.Team.Name or "ไม่มี")
 end
 
 function selectTarget(p)
@@ -390,15 +410,15 @@ local function doSelectFromBox()
 	local p = findPlayer(nameBox.Text)
 	if p then
 		selectTarget(p)
-		notify("Target: " .. p.DisplayName)
+		notify("เป้าหมาย: " .. p.DisplayName)
 	else
-		notify("Player not found")
+		notify("ไม่พบผู้เล่น")
 	end
 end
-button(nameRow, "Select", 13, C.accent, doSelectFromBox, { Position = UDim2.new(1, -80, 0, 0), Size = UDim2.fromOffset(80, 32) })
+button(nameRow, "เลือก", 13, C.accent, doSelectFromBox, { Position = UDim2.new(1, -80, 0, 0), Size = UDim2.fromOffset(80, 32) })
 nameBox.FocusLost:Connect(function(enter) if enter then doSelectFromBox() end end)
 pSelect.MouseButton1Click:Connect(function()
-	if target then notify("Target: " .. target.DisplayName) end
+	if target then notify("เป้าหมาย: " .. target.DisplayName) end
 end)
 
 local function rebuildList()
@@ -421,16 +441,16 @@ local function rebuildList()
 			entries[p] = b
 		end
 	end
-	listTitle.Text = "Players in server: " .. n
+	listTitle.Text = "ผู้เล่นในเซิร์ฟเวอร์: " .. n
 	refreshCards()
 end
 
 -- ========== FUN page ==========
 local funPage = scrollPage("Fun")
 local sSpeed, sJump, sGrav
-sSpeed = slider(funPage, "Walk Speed", 16, 300, 16, 1, "%d", function(v) fun.speed = true fun.speedV = v end)
-sJump = slider(funPage, "Jump Power", 50, 400, 50, 1, "%d", function(v) fun.jump = true fun.jumpV = v end)
-sGrav = slider(funPage, "Gravity", 0, 400, math.floor(ORIGINAL.gravity), 1, "%d", function(v) fun.gravity = true fun.gravV = v end)
+sSpeed = slider(funPage, "ความเร็วเดิน", 16, 300, 16, 1, "%d", function(v) fun.speed = true fun.speedV = v end)
+sJump = slider(funPage, "พลังกระโดด", 50, 400, 50, 1, "%d", function(v) fun.jump = true fun.jumpV = v end)
+sGrav = slider(funPage, "แรงโน้มถ่วง", 0, 400, math.floor(ORIGINAL.gravity), 1, "%d", function(v) fun.gravity = true fun.gravV = v end)
 local function resetFun()
 	fun.speed, fun.jump, fun.gravity = false, false, false
 	local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
@@ -440,23 +460,23 @@ local function resetFun()
 	end
 	Workspace.Gravity = ORIGINAL.gravity
 	sSpeed.set(16, false) sJump.set(50, false) sGrav.set(math.floor(ORIGINAL.gravity), false)
-	notify("Fun reset")
+	notify("รีเซ็ตค่าสนุกแล้ว")
 end
-button(funPage, "Reset All", 13, C.gray, resetFun, { Size = UDim2.new(1, 0, 0, 30) })
-label(funPage, "Move a slider to activate that mod.", 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.dim })
+button(funPage, "รีเซ็ตทั้งหมด", 13, C.gray, resetFun, { Size = UDim2.new(1, 0, 0, 30) })
+label(funPage, "เลื่อนสไลเดอร์เพื่อเปิดใช้", 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.dim })
 
 -- ========== SETTINGS page ==========
 local setPage = scrollPage("Settings")
-slider(setPage, "GUI Scale", 0.6, 1.4, 1, 0.05, "%.2f", function(v) uiScale.Scale = v end)
-slider(setPage, "Font Size", 10, 22, 14, 1, "%d", function(v) fontScale = v / 14 applyFont() end)
-label(setPage, "RightShift = hide / show menu", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-button(setPage, "Destroy GUI", 13, Color3.fromRGB(220, 70, 70), function() end, { Size = UDim2.new(1, 0, 0, 30), Name = "DestroyBtn" })
+slider(setPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v) uiScale.Scale = v end)
+slider(setPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v) fontScale = v / 14 applyFont() end)
+label(setPage, "RightShift = ซ่อน / แสดงเมนู", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+button(setPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), function() end, { Size = UDim2.new(1, 0, 0, 30), Name = "DestroyBtn" })
 
--- ========== FOLLOW toggle bar (single bar) ==========
+-- ========== FOLLOW toggle bar ==========
 local bar = new("TextButton", {
 	Position = UDim2.new(0, 10, 1, -46), Size = UDim2.new(1, -20, 0, 36),
 	BackgroundColor3 = C.gray, BorderSizePixel = 0, AutoButtonColor = false,
-	Text = "FOLLOW  •  OFF", TextSize = 15, Font = Enum.Font.GothamBlack,
+	Text = "ติดตาม  •  ปิด", TextSize = 15, Font = Enum.Font.GothamBlack,
 	TextColor3 = Color3.new(1, 1, 1), Parent = win,
 })
 corner(bar, 10)
@@ -472,24 +492,24 @@ end
 local function setFollow(on)
 	if on then
 		if not (target and target.Parent) then
-			notify("Select a player first")
+			notify("เลือกผู้เล่นก่อน")
 			return
 		end
-		notify("Following " .. target.DisplayName)
+		state.orbitAngle = 0
+		notify("กำลังติดตาม " .. target.DisplayName)
 	else
 		restoreCollide()
 		local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
 		if hum then hum.PlatformStand = false end
-		notify("Stopped")
+		notify("หยุดแล้ว")
 	end
 	state.on = on
-	bar.Text = on and "FOLLOW  •  ON" or "FOLLOW  •  OFF"
+	bar.Text = on and "ติดตาม  •  เปิด" or "ติดตาม  •  ปิด"
 	TweenService:Create(bar, TweenInfo.new(0.25), { BackgroundColor3 = on and C.green or C.gray }):Play()
 end
 bar.MouseButton1Click:Connect(function() setFollow(not state.on) end)
 
 -- ========== main loops ==========
--- noclip while following
 connect(RunService.Stepped, function()
 	if not state.on then return end
 	local ch = LP.Character
@@ -502,12 +522,11 @@ connect(RunService.Stepped, function()
 	end
 end)
 
--- lock to target
-connect(RunService.RenderStepped, function()
+connect(RunService.RenderStepped, function(dt)
 	if not state.on then return end
 	if not (target and target.Parent) then
 		setFollow(false)
-		notify("Target left the server")
+		notify("เป้าหมายออกจากเซิร์ฟเวอร์")
 		return
 	end
 	local tHrp = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
@@ -518,29 +537,41 @@ connect(RunService.RenderStepped, function()
 	if hum then hum.PlatformStand = true end
 
 	local base = tHrp.CFrame
-	local off
-	if state.mode == "Behind" then
-		off = CFrame.new(0, 0, state.distance)
-	elseif state.mode == "Above" then
-		off = CFrame.new(0, state.distance, 0)
+
+	if state.mode == "Orbit" then
+		-- หมุนวนรอบเป้าหมาย
+		state.orbitAngle = state.orbitAngle + math.rad(state.orbitSpeed) * dt
+		if state.orbitAngle > math.pi * 2 then
+			state.orbitAngle = state.orbitAngle - math.pi * 2
+		end
+		local ox = math.cos(state.orbitAngle) * state.distance
+		local oz = math.sin(state.orbitAngle) * state.distance
+		local pos = base.Position + Vector3.new(ox, 0, oz)
+		local dir = base.Position - pos
+		hrp.CFrame = CFrame.lookAt(pos, pos + Vector3.new(dir.X, 0, dir.Z))
 	else
-		off = CFrame.new(0, -state.distance, 0)
+		local off
+		if state.mode == "Behind" then
+			off = CFrame.new(0, 0, state.distance)
+		elseif state.mode == "Above" then
+			off = CFrame.new(0, state.distance, 0)
+		else
+			off = CFrame.new(0, -state.distance, 0)
+		end
+		local pos = (base * off).Position
+		local rot = base.Rotation
+		if state.mode == "Above" then
+			rot = rot * CFrame.Angles(math.rad(-90), 0, 0)
+		elseif state.mode == "Under" then
+			rot = rot * CFrame.Angles(0, math.rad(180), 0) * CFrame.Angles(math.rad(90), 0, 0)
+		end
+		hrp.CFrame = CFrame.new(pos) * rot
 	end
-	local pos = (base * off).Position
-	local rot = base.Rotation
-	if state.mode == "Above" then
-		-- lie flat (horizontal) above the target, face looking DOWN, head toward target's front
-		rot = rot * CFrame.Angles(math.rad(-90), 0, 0)
-	elseif state.mode == "Under" then
-		-- lie flat (horizontal) under the target, face looking UP, head toward target's front
-		rot = rot * CFrame.Angles(0, math.rad(180), 0) * CFrame.Angles(math.rad(90), 0, 0)
-	end
-	hrp.CFrame = CFrame.new(pos) * rot
+
 	hrp.AssemblyLinearVelocity = Vector3.zero
 	hrp.AssemblyAngularVelocity = Vector3.zero
 end)
 
--- fun mods
 connect(RunService.Heartbeat, function()
 	local hum = LP.Character and LP.Character:FindFirstChildOfClass("Humanoid")
 	if hum then
@@ -556,7 +587,6 @@ connect(RunService.Heartbeat, function()
 	if fun.gravity then Workspace.Gravity = fun.gravV end
 end)
 
--- live profile update
 task.spawn(function()
 	while gui.Parent do
 		if pages["Players"].Visible then updateInfo() end
@@ -573,7 +603,7 @@ connect(Players.PlayerRemoving, function(p)
 	task.defer(rebuildList)
 end)
 
--- ========== mobile button (draggable square) ==========
+-- ========== mobile button ==========
 local fab = new("ImageButton", {
 	Name = "TotoButton", Position = UDim2.new(0, 20, 0.5, -26), Size = UDim2.fromOffset(52, 52),
 	BackgroundColor3 = C.bg, BorderSizePixel = 0, Image = LOGO, ScaleType = Enum.ScaleType.Fit,
@@ -599,10 +629,9 @@ local function destroyAll()
 	for _, c in ipairs(conns) do c:Disconnect() end
 	gui:Destroy()
 end
-closeBtn.MouseButton1Click:Connect(destroyAll)
 setPage.DestroyBtn.MouseButton1Click:Connect(destroyAll)
 
 -- init
 rebuildList()
 showPage("Main")
-notify("Ready")
+notify("พร้อมใช้งาน")
