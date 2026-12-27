@@ -5,7 +5,7 @@
     - Player list + profile card
     - Fun: WalkSpeed / JumpPower / Gravity
     - Settings: GUI scale, font size, spin speed
-    - Spin launch (ปุ่มลอย): เปิด/ปิดปุ่มกลม → กดแล้วดีดตัว
+    - Spin launch (ปุ่มลอย): toggle → 2 ปุ่มกลม (บัคตัวแข็ง / บัค+ดีดข้าง)
     - Draggable square mobile button (RightShift on PC)
 ]]
 
@@ -127,7 +127,7 @@ local state = { on = false, distance = 5, mode = "Behind", orbitSpeed = 60, orbi
 local target = nil
 local fun = { speed = false, jump = false, gravity = false, speedV = 16, jumpV = 50, gravV = ORIGINAL.gravity }
 local savedCollide = {}
-local spinCfg = { speed = 60, mode = "spin" }  -- "spin" = หมุนอย่างเดียว | "launch" = หมุน + ดีดข้าง
+local spinSpeed = 60  -- ความเร็วหมุนของสคริปต์ดีดตัว
 
 -- ========== window ==========
 local gui = new("ScreenGui", {
@@ -173,7 +173,6 @@ local function makeDraggable(handle, targetObj, getScale)
 	return info
 end
 
--- title bar (ไม่มีปุ่ม X แล้ว)
 local titleBar = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = win })
 corner(titleBar, 14)
 new("Frame", { Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = titleBar })
@@ -187,7 +186,6 @@ local function notify(msg) statusLbl.Text = msg end
 
 button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
 
--- tabs
 local pages, tabBtns = {}, {}
 local function showPage(n)
 	for k, p in pairs(pages) do p.Visible = (k == n) end
@@ -219,7 +217,6 @@ local function scrollPage(name)
 	return s
 end
 
--- slider
 local function slider(parent, name, min, max, def, step, fmt, cb)
 	local h = new("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = parent })
 	local lbl = label(h, "", 13, { Size = UDim2.new(1, 0, 0, 18) })
@@ -470,21 +467,7 @@ label(funPage, "เลื่อนสไลเดอร์เพื่อเป�
 local setPage = scrollPage("Settings")
 slider(setPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v) uiScale.Scale = v end)
 slider(setPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v) fontScale = v / 14 applyFont() end)
-
--- >>> เพิ่มการตั้งค่าดีดตัว
-slider(setPage, "ความเร็วดีดตัว", 10, 360, 60, 5, "%d°/วิ", function(v) spinCfg.speed = v end)
-local spinModeBtn = button(setPage, "โหมดดีดตัว: หมุนอย่างเดียว", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 30) })
-spinModeBtn.MouseButton1Click:Connect(function()
-	if spinCfg.mode == "spin" then
-		spinCfg.mode = "launch"
-		spinModeBtn.Text = "โหมดดีดตัว: หมุน + ดีดข้าง"
-	else
-		spinCfg.mode = "spin"
-		spinModeBtn.Text = "โหมดดีดตัว: หมุนอย่างเดียว"
-	end
-end)
--- <<<
-
+slider(setPage, "ความเร็วหมุน", 10, 360, 60, 5, "%d°/วิ", function(v) spinSpeed = v end)
 label(setPage, "RightShift = ซ่อน / แสดงเมนู", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
 button(setPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), function() end, { Size = UDim2.new(1, 0, 0, 30), Name = "DestroyBtn" })
 
@@ -632,8 +615,8 @@ fab.MouseButton1Click:Connect(function()
 	win.Visible = not win.Visible
 end)
 
--- ========== ปุ่มลอยดีดตัว (Toggle + Circular Action) ==========
--- ปุ่มเปิด/ปิด (สีม่วง accent, กลม) — อยู่ล่างปุ่ม TOTO
+-- ========== ปุ่มลอยดีดตัว (จากสคริปต์ rEh7498c.txt) ==========
+-- ปุ่ม Toggle เปิด/ปิด (สีม่วง)
 local spinToggle = new("TextButton", {
 	Name = "SpinToggle",
 	Position = UDim2.new(0, 20, 0.5, 38),
@@ -652,54 +635,67 @@ new("UIStroke", { Color = Color3.fromRGB(180, 140, 255), Thickness = 2, Parent =
 reg(spinToggle)
 local spinToggleInfo = makeDraggable(spinToggle, spinToggle, function() return 1 end)
 
--- ปุ่มกลมดีดตัว (สีเขียว) — ซ่อนไว้ก่อน กด Toggle แล้วโผล่
-local circularBtn = new("TextButton", {
-	Name = "SpinAction",
+-- ปุ่มกลม "แข็ง" (บัคตัวแข็ง — แดง) — ซ่อนไว้ก่อน
+local btnFreeze = new("TextButton", {
+	Name = "BtnFreeze",
 	Position = UDim2.new(0, 82, 0.5, 38),
 	Size = UDim2.fromOffset(52, 52),
-	BackgroundColor3 = C.green,
+	BackgroundColor3 = Color3.fromRGB(200, 80, 80),
 	BorderSizePixel = 0,
-	Text = "GO!",
-	TextSize = 14,
+	Text = "แข็ง",
+	TextSize = 13,
 	Font = Enum.Font.GothamBlack,
 	TextColor3 = Color3.new(1, 1, 1),
 	AutoButtonColor = false,
 	Visible = false,
 	Parent = gui,
 })
-corner(circularBtn, 26)
-new("UIStroke", { Color = Color3.fromRGB(80, 230, 140), Thickness = 2, Parent = circularBtn })
-reg(circularBtn)
-local circularInfo = makeDraggable(circularBtn, circularBtn, function() return 1 end)
+corner(btnFreeze, 26)
+new("UIStroke", { Color = Color3.fromRGB(255, 130, 130), Thickness = 2, Parent = btnFreeze })
+reg(btnFreeze)
+local btnFreezeInfo = makeDraggable(btnFreeze, btnFreeze, function() return 1 end)
 
--- Toggle: เปิด/ปิดปุ่มกลม
+-- ปุ่มกลม "ข้าง" (บัค+ดีดข้าง — น้ำเงิน) — ซ่อนไว้ก่อน
+local btnLaunch = new("TextButton", {
+	Name = "BtnLaunch",
+	Position = UDim2.new(0, 144, 0.5, 38),
+	Size = UDim2.fromOffset(52, 52),
+	BackgroundColor3 = Color3.fromRGB(70, 120, 255),
+	BorderSizePixel = 0,
+	Text = "ข้าง",
+	TextSize = 13,
+	Font = Enum.Font.GothamBlack,
+	TextColor3 = Color3.new(1, 1, 1),
+	AutoButtonColor = false,
+	Visible = false,
+	Parent = gui,
+})
+corner(btnLaunch, 26)
+new("UIStroke", { Color = Color3.fromRGB(120, 170, 255), Thickness = 2, Parent = btnLaunch })
+reg(btnLaunch)
+local btnLaunchInfo = makeDraggable(btnLaunch, btnLaunch, function() return 1 end)
+
+-- Toggle: เปิด/ปิดปุ่มกลม 2 อัน
 spinToggle.MouseButton1Click:Connect(function()
 	if spinToggleInfo.moved then return end
-	circularBtn.Visible = not circularBtn.Visible
-	if circularBtn.Visible then
-		spinToggle.Text = "ดีด◂"
-	else
-		spinToggle.Text = "ดีด▸"
-	end
+	local show = not btnFreeze.Visible
+	btnFreeze.Visible = show
+	btnLaunch.Visible = show
+	spinToggle.Text = show and "ดีด◂" or "ดีด▸"
 end)
 
--- ฟังก์ชันดีดตัว (จากสคริปต์เดิม)
-local function doSpinAction()
+-- ========== ฟังก์ชันดีดตัว (จากสคริปต์ rEh7498c.txt) ==========
+local function doFreeze()
 	local char = LP.Character
 	if not char then return end
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not root then return end
 
-	if spinCfg.mode == "launch" then
-		local side = math.random(0, 1) == 0 and -1 or 1
-		root.AssemblyLinearVelocity = Vector3.new(120 * side, 60, 40)
-	else
-		root.AssemblyLinearVelocity = Vector3.new(0, 70, 0)
-	end
+	root.Velocity = Vector3.new(0, 70, 0)
 
 	local spin = Instance.new("BodyAngularVelocity")
 	spin.MaxTorque = Vector3.new(999999, 999999, 999999)
-	spin.AngularVelocity = Vector3.new(spinCfg.speed, spinCfg.speed, spinCfg.speed)
+	spin.AngularVelocity = Vector3.new(spinSpeed, spinSpeed, spinSpeed)
 	spin.Parent = root
 
 	task.delay(1.5, function()
@@ -707,9 +703,35 @@ local function doSpinAction()
 	end)
 end
 
-circularBtn.MouseButton1Click:Connect(function()
-	if circularInfo.moved then return end
-	doSpinAction()
+local function doLaunch()
+	local char = LP.Character
+	if not char then return end
+	local root = char:FindFirstChild("HumanoidRootPart")
+	if not root then return end
+
+	local side = math.random(0, 1) == 0 and -1 or 1
+	local force = Vector3.new(120 * side, 60, 40)
+
+	root.Velocity = force
+
+	local spin = Instance.new("BodyAngularVelocity")
+	spin.MaxTorque = Vector3.new(999999, 999999, 999999)
+	spin.AngularVelocity = Vector3.new(spinSpeed, spinSpeed, spinSpeed)
+	spin.Parent = root
+
+	task.delay(1.5, function()
+		if spin.Parent then spin:Destroy() end
+	end)
+end
+
+btnFreeze.MouseButton1Click:Connect(function()
+	if btnFreezeInfo.moved then return end
+	doFreeze()
+end)
+
+btnLaunch.MouseButton1Click:Connect(function()
+	if btnLaunchInfo.moved then return end
+	doLaunch()
 end)
 
 -- ========== RightShift toggle ==========
