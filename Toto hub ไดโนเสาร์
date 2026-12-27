@@ -1,6 +1,5 @@
 --[[
-    TOTO HUB (Merged + Fixed ESP & Follow + Pad Text)
-    Logo ID: 83084419596017
+    TOTO HUB (Fixed ESP + Blue Box + Pad Scale)
 ]]
 
 local Players = game:GetService("Players")
@@ -18,6 +17,7 @@ local C = {
 	panel = Color3.fromRGB(30, 30, 40),
 	accent = Color3.fromRGB(140, 90, 255),
 	green = Color3.fromRGB(46, 204, 113),
+	blue = Color3.fromRGB(30, 130, 255),
 	gray = Color3.fromRGB(95, 95, 105),
 	text = Color3.fromRGB(235, 235, 240),
 	dim = Color3.fromRGB(150, 150, 165),
@@ -66,13 +66,18 @@ local function connect(sig, fn)
 	return c
 end
 
+-- ✅ แก้ new() ให้รองรับ Instance เป็นพารามิเตอร์ที่ 3 ด้วย
 local function new(class, props, kids)
 	local o = Instance.new(class)
 	local parent
 	for k, v in pairs(props or {}) do
 		if k == "Parent" then parent = v else o[k] = v end
 	end
-	for _, c in ipairs(kids or {}) do c.Parent = o end
+	if typeof(kids) == "Instance" then
+		parent = kids
+	elseif type(kids) == "table" then
+		for _, c in ipairs(kids) do c.Parent = o end
+	end
 	if parent then o.Parent = parent end
 	return o
 end
@@ -177,6 +182,7 @@ local biteToken = 0
 local espPlayersOn = false
 local espHealthOn = false
 local espFoodOn = false
+local espBoxOn = false
 local playerEsp = {}
 local healthBars = {}
 local espPlayerConns = {}
@@ -203,8 +209,8 @@ local followOn = false
 local followConn = nil
 local orbitSpeed = 60
 local orbitAngle = 0
+local padScale = 1
 
--- Forward refs (กันปัญหา local scope)
 local followBox
 local refreshCard
 local refreshEntries
@@ -212,7 +218,7 @@ local stopFollow
 local stopFriendFollow
 local stopSpectate
 
--- Window (สูงขึ้นเป็น 440 ให้เนื้อหาพอ)
+-- Window
 local gui = new("ScreenGui", {
 	Name = "TotoHub", ResetOnSpawn = false, DisplayOrder = 999,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true,
@@ -242,7 +248,6 @@ local function notify(msg) statusLbl.Text = msg end
 
 button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
 
--- Tabs
 local pages, tabBtns = {}, {}
 local function showPage(n)
 	for k, p in pairs(pages) do p.Visible = (k == n) end
@@ -437,6 +442,7 @@ local function createPad(padTitle, action)
 	})
 	corner(pad, 10)
 	new("UIStroke", { Color = C.accent, Thickness = 2, Parent = pad })
+	local padUIScale = new("UIScale", { Scale = padScale, Parent = pad })
 
 	local actionBtn = new("TextButton", {
 		Name = "ActionBtn",
@@ -503,9 +509,10 @@ local function createPad(padTitle, action)
 			local delta = input.Position - dragStart
 			if delta.Magnitude > 4 then didDrag = true end
 			if didDrag then
+				local s = padScale
 				pad.Position = UDim2.new(
-					startPos.X.Scale, startPos.X.Offset + delta.X,
-					startPos.Y.Scale, startPos.Y.Offset + delta.Y
+					startPos.X.Scale, startPos.X.Offset + delta.X / s,
+					startPos.Y.Scale, startPos.Y.Offset + delta.Y / s
 				)
 			end
 		end
@@ -656,7 +663,7 @@ local stopAutoSniff = makeAutoToggle("สแกนอัตโนมัติ", 
 local stopAutoDrink = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
 local stopAutoEat = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
 
--- ========== PAGE 2: Assist (ESP) — แก้ BillboardGui ใส่ PlayerGui ==========
+-- ========== PAGE 2: Assist (ESP FIXED + BLUE BOX + HEALTH ABOVE NAME) ==========
 local assistPage = scrollPage("Assist")
 
 local function removePlayerEsp(p)
@@ -677,36 +684,78 @@ end
 local function refreshPlayerEsp(p)
 	removePlayerEsp(p)
 	if p == LP then return end
+	if not (espPlayersOn or espHealthOn or espBoxOn) then return end
+
 	local ch = p.Character
-	local root = ch and ch:FindFirstChild("HumanoidRootPart")
-	local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+	if not ch then return end
+	local root = ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch:FindFirstChildOfClass("Humanoid")
 	if not root then return end
 
-	if espPlayersOn then
+	local objects = {}
+
+	-- ✅ Name tag (แสดงเมื่อ ESP ผู้เล่น หรือ ESP กล่องเปิด)
+	if espPlayersOn or espBoxOn then
 		local tag = new("BillboardGui", {
-			Adornee = root, AlwaysOnTop = true,
-			Size = UDim2.fromOffset(120, 18),
-			StudsOffset = Vector3.new(0, 3.5, 0),
-		}, playerGuiRef)
+			Adornee = root, AlwaysOnTop = true, Enabled = true,
+			Size = UDim2.fromOffset(130, 18),
+			StudsOffset = Vector3.new(0, 3.2, 0),
+			Parent = playerGuiRef,
+		})
 		local lb = new("TextLabel", {
 			Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
 			TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold,
 			TextSize = 11, TextStrokeTransparency = 0.4, Text = p.DisplayName,
-		}, tag)
-		playerEsp[p] = { objects = { tag }, label = lb, root = root, name = p.DisplayName }
+			Parent = tag,
+		})
+		table.insert(objects, tag)
+		playerEsp[p] = playerEsp[p] or { objects = {} }
+		playerEsp[p].label = lb
+		playerEsp[p].root = root
+		playerEsp[p].name = p.DisplayName
+		playerEsp[p].objects = objects
 	end
 
-	if espHealthOn and hum then
+	-- ✅ ESP กล่องสีฟ้าคุมตัว (Highlight)
+	if espBoxOn then
+		local hl = new("Highlight", {
+			Name = "TotoEspBox",
+			Adornee = ch,
+			FillColor = C.blue,
+			FillTransparency = 0.5,
+			OutlineColor = Color3.fromRGB(100, 200, 255),
+			OutlineSize = 2,
+			DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+			Parent = playerGuiRef,
+		})
+		table.insert(objects, hl)
+	end
+
+	-- ✅ Health bar (อยู่สูงกว่าชื่อ) — แสดงเมื่อ ESP เลือด หรือ ESP กล่องเปิด
+	if (espHealthOn or espBoxOn) and hum then
 		local bar = new("BillboardGui", {
-			Adornee = root, AlwaysOnTop = true,
+			Adornee = root, AlwaysOnTop = true, Enabled = true,
 			Size = UDim2.fromOffset(90, 8),
-			StudsOffset = Vector3.new(0, 2.4, 0),
-		}, playerGuiRef)
-		local back = new("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0, Parent = bar })
+			StudsOffset = Vector3.new(0, 4.2, 0),
+			Parent = playerGuiRef,
+		})
+		local back = new("Frame", {
+			Size = UDim2.new(1, 0, 1, 0),
+			BackgroundColor3 = Color3.new(0, 0, 0),
+			BackgroundTransparency = 0.35,
+			BorderSizePixel = 0, Parent = bar,
+		})
 		corner(back, 100)
-		local fill = new("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(80, 255, 90), BorderSizePixel = 0, Parent = back })
+		local fill = new("Frame", {
+			Size = UDim2.new(1, 0, 1, 0),
+			BackgroundColor3 = Color3.fromRGB(80, 255, 90),
+			BorderSizePixel = 0, Parent = back,
+		})
 		corner(fill, 100)
+		table.insert(objects, bar)
 		healthBars[p] = { frame = bar, fill = fill, humanoid = hum }
+		playerEsp[p] = playerEsp[p] or { objects = {} }
+		playerEsp[p].objects = objects
 	end
 end
 
@@ -730,14 +779,10 @@ for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
 table.insert(espPlayerConns, Players.PlayerAdded:Connect(hookPlayer))
 table.insert(espPlayerConns, Players.PlayerRemoving:Connect(removePlayerEsp))
 
-local function setEspPlayers(state)
-	espPlayersOn = state
-	for _, p in ipairs(Players:GetPlayers()) do pcall(refreshPlayerEsp, p) end
-end
-
-local function setEspHealth(state)
-	espHealthOn = state
-	for _, p in ipairs(Players:GetPlayers()) do pcall(refreshPlayerEsp, p) end
+local function refreshAllEsp()
+	for _, p in ipairs(Players:GetPlayers()) do
+		pcall(refreshPlayerEsp, p)
+	end
 end
 
 local function toPart(inst)
@@ -780,12 +825,14 @@ local function createFoodMarker()
 	local tag = new("BillboardGui", {
 		AlwaysOnTop = true, Size = UDim2.fromOffset(100, 14),
 		StudsOffset = Vector3.new(0, 2, 0), Enabled = false,
-	}, playerGuiRef)
+		Parent = playerGuiRef,
+	})
 	local lb = new("TextLabel", {
 		Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
 		TextColor3 = C.accent, Font = Enum.Font.GothamBold,
 		TextSize = 10, TextStrokeTransparency = 0.3, Text = "",
-	}, tag)
+		Parent = tag,
+	})
 	return { tag = tag, label = lb }
 end
 
@@ -851,15 +898,20 @@ local function setEspFood(state)
 	end)
 end
 
-local espPlayersBtn = button(assistPage, "ESP ผู้เล่น: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+local espPlayersBtn = button(assistPage, "ESP ผู้เล่น (ชื่อ): ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
 espPlayersBtn.MouseButton1Click:Connect(function()
 	espPlayersOn = not espPlayersOn
-	espPlayersBtn.Text = "ESP ผู้เล่น: " .. (espPlayersOn and "เปิด" or "ปิด")
+	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
 	espPlayersBtn.BackgroundColor3 = espPlayersOn and C.accent or C.panel
-	task.spawn(function()
-		local ok, err = pcall(function() setEspPlayers(espPlayersOn) end)
-		if not ok then warn("[ESP Players] " .. tostring(err)) end
-	end)
+	refreshAllEsp()
+end)
+
+local espBoxBtn = button(assistPage, "ESP กล่องสีฟ้า: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espBoxBtn.MouseButton1Click:Connect(function()
+	espBoxOn = not espBoxOn
+	espBoxBtn.Text = "ESP กล่องสีฟ้า: " .. (espBoxOn and "เปิด" or "ปิด")
+	espBoxBtn.BackgroundColor3 = espBoxOn and C.blue or C.panel
+	refreshAllEsp()
 end)
 
 local espHealthBtn = button(assistPage, "ESP แถบเลือด: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
@@ -867,10 +919,7 @@ espHealthBtn.MouseButton1Click:Connect(function()
 	espHealthOn = not espHealthOn
 	espHealthBtn.Text = "ESP แถบเลือด: " .. (espHealthOn and "เปิด" or "ปิด")
 	espHealthBtn.BackgroundColor3 = espHealthOn and C.accent or C.panel
-	task.spawn(function()
-		local ok, err = pcall(function() setEspHealth(espHealthOn) end)
-		if not ok then warn("[ESP Health] " .. tostring(err)) end
-	end)
+	refreshAllEsp()
 end)
 
 local espFoodBtn = button(assistPage, "ESP อาหาร: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
@@ -946,13 +995,13 @@ noclipBtn.MouseButton1Click:Connect(function() setNoclip(not noclipOn) end)
 
 new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
 
-label(playerPage, "ผู้เล่นในเซิร์ฟเวอร์ (กดเพื่อเลือกเป็นเป้าหมาย)", 12, { Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold })
+label(playerPage, "ผู้เล่นในเซิร์ฟเวอร์ (กดเพื่อเลือกเป้าหมาย)", 12, { Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold })
 local playerList = new("Frame", { Size = UDim2.new(1, 0, 0, 10), BackgroundTransparency = 1, Parent = playerPage, AutomaticSize = Enum.AutomaticSize.Y })
 new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = playerList })
 
 local entries = {}
 
-function refreshEntries()
+refreshEntries = function()
 	for p, b in pairs(entries) do
 		b.BackgroundColor3 = (p == followTarget) and Color3.fromRGB(70, 50, 130) or C.panel
 	end
@@ -995,13 +1044,8 @@ end
 connect(Players.PlayerAdded, function() task.defer(rebuildList) end)
 connect(Players.PlayerRemoving, function(p)
 	if p == followTarget then
-		if followOn and stopFollow then stopFollow() end
-		followTarget = nil
-		if refreshCard then refreshCard() end
-	end
-	task.defer(rebuildList)
-end)
--- ========== PAGE 4: Friend ==========
+		if followOn and stop
+		-- ========== PAGE 4: Friend ==========
 local friendPage = scrollPage("Friend")
 
 label(friendPage, "ชื่อผู้เล่น", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1033,7 +1077,6 @@ friendDistBox.FocusLost:Connect(function()
 	else friendDistBox.Text = tostring(friendDistance) end
 end)
 
--- forward declare ก่อนใช้ใน stopFriendFollow
 local friendFollowBtn
 local spectateBtn
 
@@ -1138,7 +1181,7 @@ spectateBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
--- ========== PAGE 5: Follow (ขี่แข้น) — แก้ scope + ปุ่มกดได้ชัวร์ ==========
+-- ========== PAGE 5: Follow (ขี่แข้น) ==========
 local followPage = scrollPage("Follow")
 
 label(followPage, "ชื่อเป้าหมาย (หรือเลือกจากแท็บผู้เล่น)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1268,12 +1311,9 @@ stopFollow = function()
 end
 
 local function startFollow()
-	-- ถ้ายังไม่ได้เลือกAutoหา จากช่องข้อความให้
 	if not (followTarget and followTarget.Parent) then
 		local found = findPlayerByName(followBox.Text)
-		if found then
-			setFollowTarget(found)
-		end
+		if found then setFollowTarget(found) end
 	end
 	if not (followTarget and followTarget.Parent) then
 		notify("เลือกเป้าหมายก่อน")
@@ -1342,7 +1382,7 @@ followBtn.MouseButton1Click:Connect(function()
 	if followOn then stopFollow() else startFollow() end
 end)
 
--- ========== PAGE 6: Settings ==========
+-- ========== PAGE 6: Settings (เพิ่ม Pad Scale) ==========
 local settingsPage = scrollPage("Settings")
 
 slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
@@ -1352,6 +1392,15 @@ end)
 slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
 	fontScale = v / 14
 	applyFont()
+end)
+
+-- ✅ NEW: ปรับขนาดปุ่มลอย (Pad)
+slider(settingsPage, "ขนาดปุ่มลอย (Pad)", 0.6, 1.6, 1, 0.05, "%.2f", function(v)
+	padScale = v
+	for _, p in pairs(pads) do
+		local s = p:FindFirstChildOfClass("UIScale")
+		if s then s.Scale = v end
+	end
 end)
 
 label(settingsPage, "RightShift = ซ่อน / แสดงเมนู", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1375,19 +1424,21 @@ connect(RunService.Heartbeat, function()
 	if espPlayersOn then
 		local myRoot = getRootPart()
 		for p, data in pairs(playerEsp) do
-			if not data.root.Parent then
-				pcall(refreshPlayerEsp, p)
-			elseif myRoot then
-				local dist = (data.root.Position - myRoot.Position).Magnitude
-				if dist <= ESP_NEAR_DISTANCE then
-					data.label.Text = data.name
-				else
-					data.label.Text = string.format("%s  %d", data.name, dist)
+			if data.label and data.root then
+				if not data.root.Parent then
+					pcall(refreshPlayerEsp, p)
+				elseif myRoot then
+					local dist = (data.root.Position - myRoot.Position).Magnitude
+					if dist <= ESP_NEAR_DISTANCE then
+						data.label.Text = data.name
+					else
+						data.label.Text = string.format("%s  %d", data.name, dist)
+					end
 				end
 			end
 		end
 	end
-	if espHealthOn then
+	if espHealthOn or espBoxOn then
 		for p, bar in pairs(healthBars) do
 			local hum = bar.humanoid
 			if not hum or not hum.Parent then
@@ -1441,6 +1492,7 @@ local function destroyAll()
 	foodToken = foodToken + 1
 	espPlayersOn = false
 	espHealthOn = false
+	espBoxOn = false
 	clearEspPlayerConns()
 	clearFoodMarkers()
 	for p in pairs(playerEsp) do removePlayerEsp(p) end
