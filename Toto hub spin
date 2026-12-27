@@ -1,8 +1,9 @@
 --[[
     TOTO SPIN GUI (Clean Single Window)
+    - ปุ่มโลโก้ TOTO: เปิด/ปิดหน้าต่าง GUI
     - กลุ่ม 1 (บน)   : ปรับแรงดีดของปุ่มที่ 2
-    - กลุ่ม 2 (กลาง) : ปุ่ม 1 บัคตัวแข็ง / ปุ่ม 2 บัคตัวแข็ง + ดีดข้าง
-    - กลุ่ม 3 (ล่าง) : ปุ่ม 3 เปิด/ปิดวงกลมลอย + สลับ ล็อค/เคลื่อนที่
+    - กลุ่ม 2 (กลาง) : ปุ่ม 1 / ปุ่ม 2 / ล็อคทิศทาง
+    - กลุ่ม 3 (ล่าง) : ปุ่ม 3 เปิด/ปิดวงกลมลอย + ล็อค/เคลื่อนที่
     - วงกลมลอยนอกจอ : กดแล้วดีดตัว (เหมือนปุ่ม 2)
 ]]
 
@@ -24,7 +25,6 @@ local C = {
 	dim = Color3.fromRGB(150, 150, 165),
 }
 
--- ===== ลบ GUI เก่าถ้ารันซ้ำ =====
 local function getParent()
 	local ok, res = pcall(function()
 		return (gethui and gethui()) or game:GetService("CoreGui")
@@ -82,10 +82,11 @@ local function button(parent, str, size, color, cb, props)
 end
 
 -- ===== State =====
-local launchForce = 120   -- แรงดีดของปุ่ม 2 (ปรับได้ในกลุ่ม 1)
-local spinSpeed = 60      -- ความเร็วหมุน
+local launchForce = 120
+local spinSpeed = 60
 local floatingEnabled = false
 local floatingLocked = false
+local lockDir = false
 
 -- ===== Main GUI =====
 local gui = new("ScreenGui", {
@@ -101,7 +102,7 @@ local win = new("Frame", {
 	Name = "Window",
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.fromOffset(310, 360),
+	Size = UDim2.fromOffset(310, 420),
 	BackgroundColor3 = C.bg,
 	BorderSizePixel = 0,
 	Parent = gui,
@@ -151,7 +152,7 @@ button(titleBar, "-", 18, C.gray, function() win.Visible = false end, {
 	Size = UDim2.fromOffset(24, 24),
 })
 
--- Draggable
+-- Draggable helper
 local function makeDraggable(handle, targetObj, canDrag)
 	local dragging, start, startPos = false, nil, nil
 	local info = { moved = false }
@@ -183,7 +184,7 @@ local function makeDraggable(handle, targetObj, canDrag)
 end
 makeDraggable(titleBar, win, nil)
 
--- ===== Container =====
+-- ===== Content =====
 local content = new("Frame", {
 	Position = UDim2.fromOffset(10, 44),
 	Size = UDim2.new(1, -20, 1, -54),
@@ -197,7 +198,7 @@ new("UIListLayout", {
 })
 
 -- ==================================================
--- กลุ่ม 1 (บน): ปรับแรงดีดของปุ่มที่ 2
+-- กลุ่ม 1: แรงดีดปุ่ม 2
 -- ==================================================
 local box1 = new("Frame", {
 	Size = UDim2.new(1, 0, 0, 96),
@@ -217,7 +218,6 @@ local forceValueLbl = label(box1, "แรงดีด: 120", 12, {
 	TextColor3 = C.dim,
 })
 
--- Slider แรงดีด
 local sliderBg = new("Frame", {
 	Position = UDim2.fromOffset(10, 56),
 	Size = UDim2.new(1, -20, 0, 10),
@@ -286,10 +286,10 @@ connect(UIS.InputEnded, function(i)
 end)
 
 -- ==================================================
--- กลุ่ม 2 (กลาง): ปุ่ม 1 / ปุ่ม 2
+-- กลุ่ม 2: ปุ่ม 1 / ปุ่ม 2 / ล็อคทิศทาง
 -- ==================================================
 local box2 = new("Frame", {
-	Size = UDim2.new(1, 0, 0, 110),
+	Size = UDim2.new(1, 0, 0, 146),
 	BackgroundColor3 = C.panel,
 	BorderSizePixel = 0,
 	Parent = content,
@@ -301,7 +301,6 @@ label(box2, "ปุ่มดีดตัว", 13, {
 	Font = Enum.Font.GothamBold,
 })
 
--- ฟังก์ชันดีดตัว (จากสคริปต์เดิม)
 local function applySpin(root)
 	local spin = Instance.new("BodyAngularVelocity")
 	spin.MaxTorque = Vector3.new(999999, 999999, 999999)
@@ -327,23 +326,49 @@ local function doLaunch()
 	if not char then return end
 	local root = char:FindFirstChild("HumanoidRootPart")
 	if not root then return end
-	local side = math.random(0, 1) == 0 and -1 or 1
-	root.AssemblyLinearVelocity = Vector3.new(launchForce * side, 60, 40)
+
+	if lockDir then
+		-- ใช้ทิศที่ตัวละครหันหน้า (LookVector)
+		local look = root.CFrame.LookVector
+		local flat = Vector3.new(look.X, 0, look.Z)
+		if flat.Magnitude < 0.01 then
+			flat = Vector3.new(0, 0, -1)
+		else
+			flat = flat.Unit
+		end
+		root.AssemblyLinearVelocity = flat * launchForce + Vector3.new(0, 60, 0)
+		notify("ดีดตามหน้า! (แรง " .. launchForce .. ")")
+	else
+		local side = math.random(0, 1) == 0 and -1 or 1
+		root.AssemblyLinearVelocity = Vector3.new(launchForce * side, 60, 40)
+		notify("ดีดสุ่มข้าง! (แรง " .. launchForce .. ")")
+	end
+
 	applySpin(root)
-	notify("บัคตัวแข็ง + ดีดข้าง! (แรง " .. launchForce .. ")")
 end
 
-local btn1 = button(box2, "ปุ่ม 1: บัคตัวแข็ง", 14, C.red, doFreeze, {
+button(box2, "ปุ่ม 1: บัคตัวแข็ง", 14, C.red, doFreeze, {
 	Position = UDim2.fromOffset(10, 32),
 	Size = UDim2.new(1, -20, 0, 32),
 })
-local btn2 = button(box2, "ปุ่ม 2: บัคตัวแข็ง + ดีดข้าง", 14, C.blue, doLaunch, {
+button(box2, "ปุ่ม 2: บัคตัวแข็ง + ดีดข้าง", 14, C.blue, doLaunch, {
 	Position = UDim2.fromOffset(10, 70),
 	Size = UDim2.new(1, -20, 0, 32),
 })
 
+local lockDirBtn = button(box2, "ล็อคทิศทาง: ปิด", 12, C.gray, nil, {
+	Position = UDim2.fromOffset(10, 108),
+	Size = UDim2.new(1, -20, 0, 28),
+})
+lockDirBtn.MouseButton1Click:Connect(function()
+	lockDir = not lockDir
+	lockDirBtn.Text = "ล็อคทิศทาง: " .. (lockDir and "เปิด (ตามหน้า)" or "ปิด (สุ่มข้าง)")
+	lockDirBtn.BackgroundColor3 = lockDir and C.accent or C.gray
+	notify(lockDir and "ล็อคทิศทาง: ดีดตามที่ตัวละครหัน" or "ล็อคทิศทาง: ปิด")
+end)
+
 -- ==================================================
--- กลุ่ม 3 (ล่าง): ปุ่ม 3 เปิด/ปิดวงกลมลอย + ล็อค/เคลื่อนที่
+-- กลุ่ม 3: ปุ่มลอย
 -- ==================================================
 local box3 = new("Frame", {
 	Size = UDim2.new(1, 0, 0, 92),
@@ -358,19 +383,18 @@ label(box3, "ปุ่มลอยอิสระ", 13, {
 	Font = Enum.Font.GothamBold,
 })
 
-local floatLockBtn -- forward
+local floatLockBtn
 local btn3 = button(box3, "ปุ่ม 3: ปุ่มลอย: ปิด", 13, C.gray, nil, {
 	Position = UDim2.fromOffset(10, 30),
 	Size = UDim2.new(1, -20, 0, 26),
 })
-
 floatLockBtn = button(box3, "โหมดวงกลม: เคลื่อนที่ได้", 12, C.gray, nil, {
 	Position = UDim2.fromOffset(10, 60),
 	Size = UDim2.new(1, -20, 0, 24),
 })
 
 -- ==================================================
--- วงกลมลอยนอกจอ (โผล่เมื่อปุ่ม 3 เปิด)
+-- วงกลมลอยนอกจอ
 -- ==================================================
 local floatingBtn = new("TextButton", {
 	Name = "FloatingSpin",
@@ -392,17 +416,14 @@ local floatStroke = new("UIStroke", {
 	Thickness = 2.5,
 	Parent = floatingBtn,
 })
-
 local floatInfo = makeDraggable(floatingBtn, floatingBtn, function()
 	return not floatingLocked
 end)
-
 floatingBtn.MouseButton1Click:Connect(function()
 	if floatInfo.moved then return end
 	doLaunch()
 end)
 
--- อัปเดตสถานะปุ่ม 3 และปุ่มล็อค
 local function refreshFloatUI()
 	btn3.Text = "ปุ่ม 3: ปุ่มลอย: " .. (floatingEnabled and "เปิด" or "ปิด")
 	btn3.BackgroundColor3 = floatingEnabled and C.green or C.gray
@@ -433,6 +454,28 @@ floatLockBtn.MouseButton1Click:Connect(function()
 end)
 
 refreshFloatUI()
+
+-- ==================================================
+-- ปุ่มโลโก้ TOTO (เปิด/ปิด GUI)
+-- ==================================================
+local fab = new("ImageButton", {
+	Name = "TotoButton",
+	Position = UDim2.new(0, 20, 0.5, -92),
+	Size = UDim2.fromOffset(52, 52),
+	BackgroundColor3 = C.bg,
+	BorderSizePixel = 0,
+	Image = LOGO,
+	ScaleType = Enum.ScaleType.Fit,
+	AutoButtonColor = false,
+	Parent = gui,
+})
+corner(fab, 10)
+new("UIStroke", { Color = C.accent, Thickness = 2, Parent = fab })
+local fabInfo = makeDraggable(fab, fab, nil)
+fab.MouseButton1Click:Connect(function()
+	if fabInfo.moved then return end
+	win.Visible = not win.Visible
+end)
 
 -- RightShift ซ่อน/แสดงหน้าต่าง
 connect(UIS.InputBegan, function(i, gp)
