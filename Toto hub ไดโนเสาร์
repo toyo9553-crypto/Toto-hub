@@ -1,5 +1,5 @@
 --[[
-    TOTO HUB (Fixed ESP + Blue Box + Pad Scale)
+    TOTO HUB — Fixed ESP + Auto-On + Blue Box + Pad Scale
 ]]
 
 local Players = game:GetService("Players")
@@ -66,7 +66,6 @@ local function connect(sig, fn)
 	return c
 end
 
--- ✅ แก้ new() ให้รองรับ Instance เป็นพารามิเตอร์ที่ 3 ด้วย
 local function new(class, props, kids)
 	local o = Instance.new(class)
 	local parent
@@ -84,6 +83,12 @@ end
 
 local function corner(o, r)
 	return new("UICorner", { CornerRadius = UDim.new(0, r or 8), Parent = o })
+end
+
+local function pill(o)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(1, 0)
+	c.Parent = o
 end
 
 local texts = {}
@@ -175,14 +180,14 @@ local function makeDraggable(handle, targetObj, getScale)
 	return info
 end
 
--- State
+-- ========== STATE ==========
 local lastAction = 0
 local autoBite = false
 local biteToken = 0
-local espPlayersOn = false
-local espHealthOn = false
+local espPlayersOn = true
+local espHealthOn = true
+local espBoxOn = true
 local espFoodOn = false
-local espBoxOn = false
 local playerEsp = {}
 local healthBars = {}
 local espPlayerConns = {}
@@ -218,7 +223,7 @@ local stopFollow
 local stopFriendFollow
 local stopSpectate
 
--- Window
+-- ========== WINDOW ==========
 local gui = new("ScreenGui", {
 	Name = "TotoHub", ResetOnSpawn = false, DisplayOrder = 999,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true,
@@ -436,9 +441,7 @@ local function createPad(padTitle, action)
 		Position = UDim2.new(0.5, -75, 0.72, 0),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
-		Active = true,
-		ZIndex = 50,
-		Parent = gui,
+		Active = true, ZIndex = 50, Parent = gui,
 	})
 	corner(pad, 10)
 	new("UIStroke", { Color = C.accent, Thickness = 2, Parent = pad })
@@ -455,9 +458,7 @@ local function createPad(padTitle, action)
 		TextColor3 = Color3.new(1, 1, 1),
 		Font = Enum.Font.GothamBold,
 		TextSize = 12,
-		Active = true,
-		ZIndex = 51,
-		Parent = pad,
+		Active = true, ZIndex = 51, Parent = pad,
 	})
 	corner(actionBtn, 8)
 	reg(actionBtn)
@@ -481,9 +482,7 @@ local function createPad(padTitle, action)
 		TextColor3 = Color3.new(1, 1, 1),
 		Font = Enum.Font.GothamBold,
 		TextSize = 20,
-		Active = true,
-		ZIndex = 51,
-		Parent = pad,
+		Active = true, ZIndex = 51, Parent = pad,
 	})
 	corner(dragHandle, 8)
 	reg(dragHandle)
@@ -662,8 +661,7 @@ end
 local stopAutoSniff = makeAutoToggle("สแกนอัตโนมัติ", SNIFF_INTERVAL, sniffOnce)
 local stopAutoDrink = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
 local stopAutoEat = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
-
--- ========== PAGE 2: Assist (ESP FIXED + BLUE BOX + HEALTH ABOVE NAME) ==========
+-- ========== PAGE 2: Assist (ESP) ==========
 local assistPage = scrollPage("Assist")
 
 local function removePlayerEsp(p)
@@ -693,8 +691,9 @@ local function refreshPlayerEsp(p)
 	if not root then return end
 
 	local objects = {}
+	local entry = { objects = objects, root = root, name = p.DisplayName }
 
-	-- ✅ Name tag (แสดงเมื่อ ESP ผู้เล่น หรือ ESP กล่องเปิด)
+	-- ชื่อ (StudsOffset Y = 3.2)
 	if espPlayersOn or espBoxOn then
 		local tag = new("BillboardGui", {
 			Adornee = root, AlwaysOnTop = true, Enabled = true,
@@ -709,14 +708,10 @@ local function refreshPlayerEsp(p)
 			Parent = tag,
 		})
 		table.insert(objects, tag)
-		playerEsp[p] = playerEsp[p] or { objects = {} }
-		playerEsp[p].label = lb
-		playerEsp[p].root = root
-		playerEsp[p].name = p.DisplayName
-		playerEsp[p].objects = objects
+		entry.label = lb
 	end
 
-	-- ✅ ESP กล่องสีฟ้าคุมตัว (Highlight)
+	-- กล่องสีฟ้า (Highlight)
 	if espBoxOn then
 		local hl = new("Highlight", {
 			Name = "TotoEspBox",
@@ -726,12 +721,14 @@ local function refreshPlayerEsp(p)
 			OutlineColor = Color3.fromRGB(100, 200, 255),
 			OutlineSize = 2,
 			DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-			Parent = playerGuiRef,
+			Parent = workspace,
 		})
 		table.insert(objects, hl)
 	end
 
-	-- ✅ Health bar (อยู่สูงกว่าชื่อ) — แสดงเมื่อ ESP เลือด หรือ ESP กล่องเปิด
+	playerEsp[p] = entry
+
+	-- แถบเลือด (StudsOffset Y = 4.2 — สูงกว่าชื่อ 1 stud)
 	if (espHealthOn or espBoxOn) and hum then
 		local bar = new("BillboardGui", {
 			Adornee = root, AlwaysOnTop = true, Enabled = true,
@@ -745,17 +742,15 @@ local function refreshPlayerEsp(p)
 			BackgroundTransparency = 0.35,
 			BorderSizePixel = 0, Parent = bar,
 		})
-		corner(back, 100)
+		pill(back)
 		local fill = new("Frame", {
 			Size = UDim2.new(1, 0, 1, 0),
 			BackgroundColor3 = Color3.fromRGB(80, 255, 90),
 			BorderSizePixel = 0, Parent = back,
 		})
-		corner(fill, 100)
+		pill(fill)
 		table.insert(objects, bar)
 		healthBars[p] = { frame = bar, fill = fill, humanoid = hum }
-		playerEsp[p] = playerEsp[p] or { objects = {} }
-		playerEsp[p].objects = objects
 	end
 end
 
@@ -785,6 +780,32 @@ local function refreshAllEsp()
 	end
 end
 
+-- ปุ่ม ESP (default = เปิดทุกตัว)
+local espPlayersBtn = button(assistPage, "ESP ผู้เล่น (ชื่อ): เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espPlayersBtn.MouseButton1Click:Connect(function()
+	espPlayersOn = not espPlayersOn
+	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
+	espPlayersBtn.BackgroundColor3 = espPlayersOn and C.accent or C.panel
+	refreshAllEsp()
+end)
+
+local espBoxBtn = button(assistPage, "ESP กล่องสีฟ้า: เปิด", 13, C.blue, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espBoxBtn.MouseButton1Click:Connect(function()
+	espBoxOn = not espBoxOn
+	espBoxBtn.Text = "ESP กล่องสีฟ้า: " .. (espBoxOn and "เปิด" or "ปิด")
+	espBoxBtn.BackgroundColor3 = espBoxOn and C.blue or C.panel
+	refreshAllEsp()
+end)
+
+local espHealthBtn = button(assistPage, "ESP แถบเลือด: เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espHealthBtn.MouseButton1Click:Connect(function()
+	espHealthOn = not espHealthOn
+	espHealthBtn.Text = "ESP แถบเลือด: " .. (espHealthOn and "เปิด" or "ปิด")
+	espHealthBtn.BackgroundColor3 = espHealthOn and C.accent or C.panel
+	refreshAllEsp()
+end)
+
+-- ESP อาหาร
 local function toPart(inst)
 	if inst:IsA("BasePart") then return inst end
 	if inst:IsA("Model") then return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true) end
@@ -898,30 +919,6 @@ local function setEspFood(state)
 	end)
 end
 
-local espPlayersBtn = button(assistPage, "ESP ผู้เล่น (ชื่อ): ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
-espPlayersBtn.MouseButton1Click:Connect(function()
-	espPlayersOn = not espPlayersOn
-	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
-	espPlayersBtn.BackgroundColor3 = espPlayersOn and C.accent or C.panel
-	refreshAllEsp()
-end)
-
-local espBoxBtn = button(assistPage, "ESP กล่องสีฟ้า: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
-espBoxBtn.MouseButton1Click:Connect(function()
-	espBoxOn = not espBoxOn
-	espBoxBtn.Text = "ESP กล่องสีฟ้า: " .. (espBoxOn and "เปิด" or "ปิด")
-	espBoxBtn.BackgroundColor3 = espBoxOn and C.blue or C.panel
-	refreshAllEsp()
-end)
-
-local espHealthBtn = button(assistPage, "ESP แถบเลือด: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
-espHealthBtn.MouseButton1Click:Connect(function()
-	espHealthOn = not espHealthOn
-	espHealthBtn.Text = "ESP แถบเลือด: " .. (espHealthOn and "เปิด" or "ปิด")
-	espHealthBtn.BackgroundColor3 = espHealthOn and C.accent or C.panel
-	refreshAllEsp()
-end)
-
 local espFoodBtn = button(assistPage, "ESP อาหาร: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
 espFoodBtn.MouseButton1Click:Connect(function()
 	espFoodOn = not espFoodOn
@@ -932,7 +929,6 @@ espFoodBtn.MouseButton1Click:Connect(function()
 		if not ok then warn("[ESP Food] " .. tostring(err)) end
 	end)
 end)
-
 -- ========== PAGE 3: Player ==========
 local playerPage = scrollPage("Player")
 
@@ -1044,8 +1040,14 @@ end
 connect(Players.PlayerAdded, function() task.defer(rebuildList) end)
 connect(Players.PlayerRemoving, function(p)
 	if p == followTarget then
-		if followOn and stop
-		-- ========== PAGE 4: Friend ==========
+		if followOn and stopFollow then stopFollow() end
+		followTarget = nil
+		if refreshCard then refreshCard() end
+	end
+	task.defer(rebuildList)
+end)
+
+-- ========== PAGE 4: Friend ==========
 local friendPage = scrollPage("Friend")
 
 label(friendPage, "ชื่อผู้เล่น", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1180,7 +1182,6 @@ spectateBtn.MouseButton1Click:Connect(function()
 		end
 	end)
 end)
-
 -- ========== PAGE 5: Follow (ขี่แข้น) ==========
 local followPage = scrollPage("Follow")
 
@@ -1382,7 +1383,7 @@ followBtn.MouseButton1Click:Connect(function()
 	if followOn then stopFollow() else startFollow() end
 end)
 
--- ========== PAGE 6: Settings (เพิ่ม Pad Scale) ==========
+-- ========== PAGE 6: Settings ==========
 local settingsPage = scrollPage("Settings")
 
 slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
@@ -1394,7 +1395,6 @@ slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d"
 	applyFont()
 end)
 
--- ✅ NEW: ปรับขนาดปุ่มลอย (Pad)
 slider(settingsPage, "ขนาดปุ่มลอย (Pad)", 0.6, 1.6, 1, 0.05, "%.2f", function(v)
 	padScale = v
 	for _, p in pairs(pads) do
@@ -1421,7 +1421,7 @@ connect(RunService.Heartbeat, function()
 end)
 
 connect(RunService.Heartbeat, function()
-	if espPlayersOn then
+	if espPlayersOn or espBoxOn then
 		local myRoot = getRootPart()
 		for p, data in pairs(playerEsp) do
 			if data.label and data.root then
@@ -1510,4 +1510,4 @@ destroyBtn.MouseButton1Click:Connect(destroyAll)
 rebuildList()
 refreshCard()
 showPage("Main")
-notify("พร้อมใช้งาน")
+notify("พร้อมใช้งาน (ESP เปิดอัตโนมัติ)")
