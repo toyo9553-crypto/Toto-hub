@@ -1,21 +1,31 @@
 --[[
-    TOTO HUB — Universal (Fly Mobile + Pad)
+    TOTO HUB — Purple Void Edition
+    UI    : TOTO HUB (Purple theme, FAB, 6 tabs, no X button)
+    Logic : PurpleVoidHub (Speed/Jump/Gravity/Fly/Noclip/ESP/etc)
+    Logo  : rbxassetid://78021156046966
 ]]
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
+local Lighting = game:GetService("Lighting")
 local Workspace = game:GetService("Workspace")
+local TeleportService = game:GetService("TeleportService")
+local StatsService = game:GetService("Stats")
+
 local LP = Players.LocalPlayer
 local playerGuiRef = LP:WaitForChild("PlayerGui")
+local Mouse = LP:GetMouse()
 
-local LOGO = "rbxassetid://83084419596017"
+local LOGO = "rbxassetid://78021156046966"
+
 local C = {
 	bg = Color3.fromRGB(20, 20, 26),
 	top = Color3.fromRGB(28, 28, 38),
 	panel = Color3.fromRGB(30, 30, 40),
 	accent = Color3.fromRGB(140, 90, 255),
+	accent2 = Color3.fromRGB(214, 128, 255),
 	green = Color3.fromRGB(46, 204, 113),
 	blue = Color3.fromRGB(30, 130, 255),
 	gray = Color3.fromRGB(95, 95, 105),
@@ -23,10 +33,25 @@ local C = {
 	dim = Color3.fromRGB(150, 150, 165),
 }
 
-local DEFAULT_SPEED = 16
-local DEFAULT_JUMP = 50
-local DEFAULT_GRAVITY = Workspace.Gravity
+local ThemeUpdaters = {}
+local function onTheme(fn)
+	table.insert(ThemeUpdaters, fn)
+	pcall(fn)
+end
+local function setAccent(c1, c2)
+	C.accent = c1
+	C.accent2 = c2
+	for _, fn in ipairs(ThemeUpdaters) do
+		pcall(fn)
+	end
+end
 
+-- Cleanup old
+local ENV = (getgenv and getgenv()) or _G
+if ENV.PurpleVoidUnload then pcall(ENV.PurpleVoidUnload) end
+if _G.TotoMainCleanup then pcall(_G.TotoMainCleanup) end
+
+-- Gui parent
 local function getParent()
 	local ok, res = pcall(function()
 		return (gethui and gethui()) or game:GetService("CoreGui")
@@ -66,6 +91,15 @@ end
 
 local function corner(o, r)
 	return new("UICorner", { CornerRadius = UDim.new(0, r or 8), Parent = o })
+end
+
+local function stroke(o, color, thickness, transparency)
+	return new("UIStroke", {
+		Color = color, Thickness = thickness or 1,
+		Transparency = transparency or 0,
+		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+		Parent = o,
+	})
 end
 
 local texts = {}
@@ -109,7 +143,7 @@ local function button(parent, str, size, color, cb, props)
 	if cb then
 		b.MouseButton1Click:Connect(function()
 			local ok, err = pcall(cb)
-			if not ok then warn("[Toto Btn] " .. tostring(err)) end
+			if not ok then warn("[Toto] " .. tostring(err)) end
 		end)
 	end
 	return b
@@ -142,27 +176,81 @@ local function makeDraggable(handle, targetObj, getScale)
 	return info
 end
 
--- ========== STATE ==========
-local speedValue = DEFAULT_SPEED
-local speedActive = false
-local jumpValue = DEFAULT_JUMP
-local jumpActive = false
-local gravityValue = DEFAULT_GRAVITY
-local gravityActive = false
-local noclipOn = false
-local noclipToken = 0
-local flyOn = false
-local flySpeed = 50
-local flyVertSpeed = 50
-local infJumpOn = false
-local flyConn = nil
-local flyUpHeld = false
-local flyDownHeld = false
+-- State
+local State = {
+	Speed = false, SpeedValue = 50,
+	Jump = false, JumpValue = 100,
+	Gravity = false, GravityValue = 196,
+	InfJump = false,
+	Fly = false, FlySpeed = 70,
+	Noclip = false,
+	ClickTP = false,
+	FOV = false, FOVValue = 90,
+	Fullbright = false,
+	NoFog = false,
+	ESP = false,
+	AntiAFK = true,
+	Stats = false,
+}
 
-local speedBtn, jumpBtn, gravityBtn, flyBtn, noclipBtn, infJumpBtn
-local sSpeed, sJump, sGravity, sFlySpeed, sFlyVert
+local Camera0 = Workspace.CurrentCamera
+local Original = {
+	Gravity = Workspace.Gravity,
+	FOV = Camera0 and Camera0.FieldOfView or 70,
+	WalkSpeed = 16,
+	JumpPower = 50,
+	JumpHeight = 7.2,
+	UseJumpPower = true,
+}
 
--- ========== GUI + FLY MOBILE CONTROLS ==========
+local function getCam() return Workspace.CurrentCamera end
+local function getChar() return LP.Character end
+local function getHum()
+	local c = getChar()
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+local function getRoot()
+	local c = getChar()
+	return c and (c:FindFirstChild("HumanoidRootPart") or c.PrimaryPart)
+end
+
+-- Forward decls
+local notify
+local Unload
+local FlyPad
+local Spectating
+local ControlModule
+local flyUpHeld, flyDownHeld = false, false
+local flyToggle, noclipToggle
+local espTimer = 0
+
+-- Move vector (PC + mobile)
+task.spawn(function()
+	pcall(function()
+		local scripts = LP:WaitForChild("PlayerScripts", 5)
+		local pm = scripts:WaitForChild("PlayerModule", 5)
+		ControlModule = require(pm:WaitForChild("ControlModule", 5))
+	end)
+end)
+
+local function keyDown(k) return UIS:IsKeyDown(k) end
+
+local function getMoveVector()
+	if ControlModule then
+		local ok, v = pcall(function() return ControlModule:GetMoveVector() end)
+		if ok and typeof(v) == "Vector3" then return v end
+	end
+	local x, z = 0, 0
+	if not UIS:GetFocusedTextBox() then
+		if keyDown(Enum.KeyCode.W) then z = z - 1 end
+		if keyDown(Enum.KeyCode.S) then z = z + 1 end
+		if keyDown(Enum.KeyCode.A) then x = x - 1 end
+		if keyDown(Enum.KeyCode.D) then x = x + 1 end
+	end
+	return Vector3.new(x, 0, z)
+end
+
+-- ========== WINDOW ==========
 local gui = new("ScreenGui", {
 	Name = "TotoHub", ResetOnSpawn = false, DisplayOrder = 999,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true,
@@ -170,117 +258,86 @@ local gui = new("ScreenGui", {
 pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
 gui.Parent = guiParent
 
--- Mobile ▲▼ buttons (แสดงเมื่อ Fly เปิด)
-local flyControlsGui = new("Frame", {
-	Name = "FlyControls",
-	Size = UDim2.fromOffset(70, 150),
-	Position = UDim2.new(1, -90, 0.5, -75),
-	BackgroundTransparency = 1,
-	Visible = false,
-	ZIndex = 100,
-	Parent = gui,
-})
-
-local flyUpBtn = new("TextButton", {
-	Size = UDim2.new(1, 0, 0, 70),
-	Position = UDim2.fromOffset(0, 0),
-	BackgroundColor3 = C.accent,
-	BackgroundTransparency = 0.25,
-	Text = "▲",
-	TextColor3 = Color3.new(1, 1, 1),
-	Font = Enum.Font.GothamBold,
-	TextSize = 30,
-	Active = true, ZIndex = 101,
-	Parent = flyControlsGui,
-})
-corner(flyUpBtn, 12)
-new("UIStroke", { Color = C.accent, Thickness = 2, Parent = flyUpBtn })
-
-local flyDownBtn = new("TextButton", {
-	Size = UDim2.new(1, 0, 0, 70),
-	Position = UDim2.fromOffset(0, 80),
-	BackgroundColor3 = C.gray,
-	BackgroundTransparency = 0.25,
-	Text = "▼",
-	TextColor3 = Color3.new(1, 1, 1),
-	Font = Enum.Font.GothamBold,
-	TextSize = 30,
-	Active = true, ZIndex = 101,
-	Parent = flyControlsGui,
-})
-corner(flyDownBtn, 12)
-new("UIStroke", { Color = C.gray, Thickness = 2, Parent = flyDownBtn })
-
-flyUpBtn.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		flyUpHeld = true
-		flyUpBtn.BackgroundTransparency = 0.05
-	end
-end)
-flyUpBtn.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		flyUpHeld = false
-		flyUpBtn.BackgroundTransparency = 0.25
-	end
-end)
-
-flyDownBtn.InputBegan:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		flyDownHeld = true
-		flyDownBtn.BackgroundTransparency = 0.05
-	end
-end)
-flyDownBtn.InputEnded:Connect(function(input)
-	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-		flyDownHeld = false
-		flyDownBtn.BackgroundTransparency = 0.25
-	end
-end)
-
--- ========== WINDOW ==========
 local win = new("Frame", {
 	Name = "Window", AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.fromOffset(480, 440),
 	BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = gui,
 })
 corner(win, 14)
-new("UIStroke", { Color = Color3.fromRGB(60, 60, 80), Thickness = 1, Parent = win })
+local mainStroke = stroke(win, C.accent, 1.5)
+onTheme(function() mainStroke.Color = C.accent end)
 local uiScale = new("UIScale", { Scale = 1, Parent = win })
 
-local titleBar = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = win })
+local titleBar = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.top,
+	BorderSizePixel = 0, Parent = win,
+})
 corner(titleBar, 14)
-new("Frame", { Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = titleBar })
-local logoImg = new("ImageLabel", { Position = UDim2.fromOffset(8, 6), Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, Image = LOGO, Parent = titleBar })
+new("Frame", {
+	Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12),
+	BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = titleBar,
+})
+local logoImg = new("ImageLabel", {
+	Position = UDim2.fromOffset(8, 6), Size = UDim2.fromOffset(24, 24),
+	BackgroundTransparency = 1, Image = LOGO, Parent = titleBar,
+})
 corner(logoImg, 6)
-label(titleBar, "TOTO HUB", 16, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0, 100, 1, 0), Font = Enum.Font.GothamBlack })
-local statusLbl = label(titleBar, "พร้อมใช้งาน", 11, { Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -180, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+label(titleBar, "TOTO HUB", 16, {
+	Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0, 100, 1, 0),
+	Font = Enum.Font.GothamBlack,
+})
+local statusLbl = label(titleBar, "พร้อมใช้งาน", 11, {
+	Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -180, 1, 0),
+	TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim,
+	TextTruncate = Enum.TextTruncate.AtEnd,
+})
 makeDraggable(titleBar, win, function() return uiScale.Scale end)
 
-local function notify(msg) statusLbl.Text = msg end
+notify = function(msg)
+	if statusLbl and statusLbl.Parent then
+		statusLbl.Text = tostring(msg)
+	end
+end
 
-button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
+button(titleBar, "-", 18, C.gray, function()
+	win.Visible = false
+end, {
+	Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24),
+})
 
+-- Tabs
 local pages, tabBtns = {}, {}
+local selectedTab = "Main"
+
 local function showPage(n)
+	selectedTab = n
 	for k, p in pairs(pages) do p.Visible = (k == n) end
-	for k, b in pairs(tabBtns) do b.BackgroundColor3 = (k == n) and C.accent or C.panel end
+	for k, b in pairs(tabBtns) do
+		b.BackgroundColor3 = (k == n) and C.accent or C.panel
+	end
 end
 
 local tabDefs = {
 	{ "Main", "หลัก" },
-	{ "Fly", "ลอยตัว" },
-	{ "Gravity", "แรงโน้มถ่วง" },
-	{ "Movement", "เคลื่อนไหว" },
-	{ "Preset", "ทางลัด" },
+	{ "Fly", "บิน" },
+	{ "Visuals", "ภาพ" },
+	{ "Players", "ผู้เล่น" },
+	{ "Utility", "เครื่องมือ" },
 	{ "Settings", "ตั้งค่า" },
 }
 
 for i, t in ipairs(tabDefs) do
 	tabBtns[t[1]] = button(win, t[2], 11, C.panel, function() showPage(t[1]) end, {
 		Position = UDim2.new((i - 1) / 6, (i == 1) and 10 or 2, 0, 42),
-		Size = UDim2.new(1/6, (i == 1 or i == 6) and -12 or -4, 0, 28),
+		Size = UDim2.new(1 / 6, (i == 1 or i == 6) and -12 or -4, 0, 28),
 	})
 end
+
+onTheme(function()
+	for k, b in pairs(tabBtns) do
+		b.BackgroundColor3 = (k == selectedTab) and C.accent or C.panel
+	end
+end)
 
 local function scrollPage(name)
 	local s = new("ScrollingFrame", {
@@ -295,26 +352,71 @@ local function scrollPage(name)
 	return s
 end
 
+-- ========== UI UTILITIES ==========
+local function sectionTitle(parent, text)
+	local h = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 20), BackgroundTransparency = 1, Parent = parent,
+	})
+	local l = label(h, string.upper(text), 11, {
+		Size = UDim2.new(1, 0, 1, 0), Font = Enum.Font.GothamBold,
+		TextColor3 = C.accent2,
+	})
+	onTheme(function() l.TextColor3 = C.accent2 end)
+	new("Frame", {
+		Size = UDim2.new(1, 0, 0, 1),
+		Position = UDim2.new(0, 0, 1, -1),
+		BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = h,
+	})
+end
+
 local function slider(parent, name, min, max, def, step, fmt, cb)
-	local h = new("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = parent })
+	local h = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = parent,
+	})
 	local lbl = label(h, "", 13, { Size = UDim2.new(1, 0, 0, 18) })
-	local bar = new("Frame", { Position = UDim2.new(0, 0, 0, 27), Size = UDim2.new(1, 0, 0, 8), BackgroundColor3 = Color3.fromRGB(50, 50, 62), BorderSizePixel = 0, Parent = h })
+	local bar = new("Frame", {
+		Position = UDim2.new(0, 0, 0, 27),
+		Size = UDim2.new(1, 0, 0, 8),
+		BackgroundColor3 = Color3.fromRGB(50, 50, 62),
+		BorderSizePixel = 0, Parent = h,
+	})
 	corner(bar, 4)
-	local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = bar })
+	local fill = new("Frame", {
+		Size = UDim2.new(0, 0, 1, 0),
+		BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = bar,
+	})
 	corner(fill, 4)
-	local knob = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(16, 16), Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = bar })
+	onTheme(function() fill.BackgroundColor3 = C.accent end)
+	local knob = new("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(16, 16),
+		Position = UDim2.new(0, 0, 0.5, 0),
+		BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = bar,
+	})
 	corner(knob, 8)
-	local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 24), Active = true, Parent = h })
+	local hit = new("TextButton", {
+		Text = "", BackgroundTransparency = 1,
+		Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 24),
+		Active = true, Parent = h,
+	})
 	local val = def
-	local api = { frame = h }
+	local api = { value = def }
+	local function round(v)
+		v = math.clamp(v, min, max)
+		v = math.floor(v / step + 0.5) * step
+		return tonumber(string.format("%.3f", v))
+	end
 	function api.set(v, fire)
-		v = math.clamp(math.floor(v / step + 0.5) * step, min, max)
+		v = round(v)
 		val = v
+		api.value = v
 		local a = (v - min) / (max - min)
 		fill.Size = UDim2.new(a, 0, 1, 0)
 		knob.Position = UDim2.new(a, 0, 0.5, 0)
 		lbl.Text = name .. ": " .. string.format(fmt, v)
-		if fire and cb then cb(v) end
+		if fire and cb then
+			local ok, err = pcall(cb, v)
+			if not ok then warn("[Toto Slider] " .. tostring(err)) end
+		end
 	end
 	local dragging = false
 	local function fromX(x)
@@ -343,17 +445,7 @@ local function slider(parent, name, min, max, def, step, fmt, cb)
 	return api
 end
 
-local function getHumanoid()
-	local ch = LP.Character
-	return ch and ch:FindFirstChildOfClass("Humanoid")
-end
-
-local function getRootPart()
-	local ch = LP.Character
-	return ch and ch:FindFirstChild("HumanoidRootPart")
-end
-
--- ========== FLOATING PAD SYSTEM ==========
+-- Pad system
 local pads = {}
 local padSpawnedRecent = {}
 local holding = {}
@@ -361,33 +453,28 @@ local PAD_LONG_PRESS = 0.5
 
 local function createPad(padTitle, action)
 	if pads[padTitle] then return end
-
 	local pad = new("Frame", {
 		Name = "Pad_" .. padTitle,
 		Size = UDim2.fromOffset(150, 46),
 		Position = UDim2.new(0.5, -75, 0.72, 0),
-		BackgroundColor3 = C.panel,
-		BorderSizePixel = 0,
+		BackgroundColor3 = C.panel, BorderSizePixel = 0,
 		Active = true, ZIndex = 50, Parent = gui,
 	})
 	corner(pad, 10)
-	new("UIStroke", { Color = C.accent, Thickness = 2, Parent = pad })
+	local ps = stroke(pad, C.accent, 2)
+	onTheme(function() ps.Color = C.accent end)
 
 	local actionBtn = new("TextButton", {
-		Name = "ActionBtn",
 		Size = UDim2.new(1, -52, 1, -8),
 		Position = UDim2.fromOffset(4, 4),
-		BackgroundColor3 = C.accent,
-		BorderSizePixel = 0,
-		AutoButtonColor = true,
-		Text = padTitle,
-		TextColor3 = Color3.new(1, 1, 1),
-		Font = Enum.Font.GothamBold,
-		TextSize = 12,
-		Active = true, ZIndex = 51, Parent = pad,
+		BackgroundColor3 = C.accent, BorderSizePixel = 0,
+		AutoButtonColor = true, Text = padTitle,
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold,
+		TextSize = 12, Active = true, ZIndex = 51, Parent = pad,
 	})
 	corner(actionBtn, 8)
 	reg(actionBtn)
+	onTheme(function() actionBtn.BackgroundColor3 = C.accent end)
 
 	actionBtn.MouseButton1Click:Connect(function()
 		actionBtn.BackgroundColor3 = C.green
@@ -398,17 +485,12 @@ local function createPad(padTitle, action)
 	end)
 
 	local dragHandle = new("TextButton", {
-		Name = "DragHandle",
 		Size = UDim2.fromOffset(42, 38),
 		Position = UDim2.new(1, -46, 0, 4),
-		BackgroundColor3 = C.gray,
-		BorderSizePixel = 0,
-		AutoButtonColor = false,
-		Text = "✥",
-		TextColor3 = Color3.new(1, 1, 1),
-		Font = Enum.Font.GothamBold,
-		TextSize = 20,
-		Active = true, ZIndex = 51, Parent = pad,
+		BackgroundColor3 = C.gray, BorderSizePixel = 0,
+		AutoButtonColor = false, Text = "✥",
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold,
+		TextSize = 20, Active = true, ZIndex = 51, Parent = pad,
 	})
 	corner(dragHandle, 8)
 	reg(dragHandle)
@@ -421,10 +503,8 @@ local function createPad(padTitle, action)
 
 	dragHandle.InputBegan:Connect(function(input)
 		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			dragging = true
-			didDrag = false
-			dragStart = input.Position
-			startPos = pad.Position
+			dragging = true; didDrag = false
+			dragStart = input.Position; startPos = pad.Position
 		end
 	end)
 
@@ -449,7 +529,7 @@ local function createPad(padTitle, action)
 				padLocked = not padLocked
 				dragHandle.Text = padLocked and "🔒" or "✥"
 				dragHandle.BackgroundColor3 = padLocked and C.accent or C.gray
-				notify(padLocked and (padTitle .. " - ล็อคแล้ว") or (padTitle .. " - ปลดล็อคแล้ว"))
+				notify(padLocked and (padTitle .. " - ล็อค") or (padTitle .. " - ปลดล็อค"))
 			end
 			didDrag = false
 		end
@@ -458,1069 +538,982 @@ local function createPad(padTitle, action)
 	pads[padTitle] = pad
 end
 
-local function attachLongPress(btn, padTitle, action)
-	btn.InputBegan:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			holding[padTitle] = os.clock()
-			task.delay(PAD_LONG_PRESS, function()
-				if holding[padTitle] and (os.clock() - holding[padTitle]) >= PAD_LONG_PRESS then
-					holding[padTitle] = nil
-					createPad(padTitle, action)
-					padSpawnedRecent[padTitle] = os.clock()
-				end
-			end)
+local function toggle(parent, text, def, cb, padTitle)
+	local holder = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 38),
+		BackgroundColor3 = C.panel,
+		AutoButtonColor = false, Text = "", Active = true, Parent = parent,
+	})
+	corner(holder, 8)
+	label(holder, text, 13, {
+		Size = UDim2.new(1, -60, 1, 0), Position = UDim2.fromOffset(12, 0),
+		Font = Enum.Font.GothamMedium,
+	})
+	local track = new("Frame", {
+		Size = UDim2.fromOffset(40, 20),
+		Position = UDim2.new(1, -52, 0.5, -10),
+		BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = holder,
+	})
+	corner(track, 10)
+	local knob = new("Frame", {
+		Size = UDim2.fromOffset(14, 14),
+		Position = UDim2.fromOffset(3, 3),
+		BackgroundColor3 = C.dim, BorderSizePixel = 0, Parent = track,
+	})
+	corner(knob, 7)
+
+	local api = { value = false }
+	local function paint()
+		local v = api.value
+		track.BackgroundColor3 = v and C.accent or C.bg
+		knob.Position = v and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3)
+		knob.BackgroundColor3 = v and Color3.new(1, 1, 1) or C.dim
+	end
+	onTheme(paint)
+
+	function api.set(v, fire)
+		api.value = v and true or false
+		paint()
+		if fire and cb then
+			local ok, err = pcall(cb, api.value)
+			if not ok then warn("[Toto Toggle] " .. tostring(err)) end
 		end
-	end)
-	btn.InputEnded:Connect(function(input)
-		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-			holding[padTitle] = nil
-		end
-	end)
-	btn.MouseButton1Click:Connect(function()
-		if padSpawnedRecent[padTitle] and (os.clock() - padSpawnedRecent[padTitle]) < 0.8 then
+	end
+
+	holder.MouseButton1Click:Connect(function()
+		if padTitle and padSpawnedRecent[padTitle] and (os.clock() - padSpawnedRecent[padTitle]) < 0.8 then
 			padSpawnedRecent[padTitle] = nil
 			return
 		end
-		action()
+		api.set(not api.value, true)
 	end)
-end
 
--- ========== FLY FUNCTIONS ==========
-local function stopFly()
-	flyOn = false
-	flyUpHeld = false
-	flyDownHeld = false
-	if flyConn then
-		flyConn:Disconnect()
-		flyConn = nil
+	if padTitle then
+		holder.InputBegan:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				holding[padTitle] = os.clock()
+				task.delay(PAD_LONG_PRESS, function()
+					if holding[padTitle] and (os.clock() - holding[padTitle]) >= PAD_LONG_PRESS then
+						holding[padTitle] = nil
+						createPad(padTitle, function() api.set(not api.value, true) end)
+						padSpawnedRecent[padTitle] = os.clock()
+					end
+				end)
+			end
+		end)
+		holder.InputEnded:Connect(function(i)
+			if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+				holding[padTitle] = nil
+			end
+		end)
 	end
-	local hum = getHumanoid()
+
+	api.set(def or false, false)
+	return api
+end
+-- ========== FLY LOGIC ==========
+local flyBV, flyBG
+
+local function stopFly()
+	if flyBV then flyBV:Destroy() flyBV = nil end
+	if flyBG then flyBG:Destroy() flyBG = nil end
+	local hum = getHum()
 	if hum then hum.PlatformStand = false end
-	local root = getRootPart()
-	if root then root.AssemblyLinearVelocity = Vector3.zero end
-	if flyControlsGui then flyControlsGui.Visible = false end
 end
 
 local function startFly()
-	local hum = getHumanoid()
-	if hum then hum.PlatformStand = true end
-	flyOn = true
-	if flyControlsGui then flyControlsGui.Visible = true end
-
-	if flyConn then flyConn:Disconnect() end
-	flyConn = RunService.Heartbeat:Connect(function(dt)
-		if not flyOn then return end
-		local root = getRootPart()
-		local hum = getHumanoid()
-		if not (root and hum) then return end
-		if hum.Health <= 0 then return end
-		hum.PlatformStand = true
-
-		-- Horizontal: mobile joystick (MoveDirection) → PC keyboard fallback
-		local horiz = Vector3.zero
-		local move = hum.MoveDirection
-		if move.Magnitude > 0.05 then
-			horiz = Vector3.new(move.X, 0, move.Z)
-		end
-		if horiz.Magnitude < 0.05 then
-			local cam = workspace.CurrentCamera
-			if cam then
-				local fwd = cam.CFrame.LookVector
-				local rgt = cam.CFrame.RightVector
-				local v = Vector3.zero
-				if UIS:IsKeyDown(Enum.KeyCode.W) then v = v + fwd end
-				if UIS:IsKeyDown(Enum.KeyCode.S) then v = v - fwd end
-				if UIS:IsKeyDown(Enum.KeyCode.D) then v = v + rgt end
-				if UIS:IsKeyDown(Enum.KeyCode.A) then v = v - rgt end
-				horiz = v
-			end
-		end
-		if horiz.Magnitude > 0 then
-			horiz = horiz.Unit * flySpeed
-		end
-
-		-- Vertical: keyboard + mobile ▲▼
-		local vert = 0
-		if UIS:IsKeyDown(Enum.KeyCode.Space) then vert = vert + 1 end
-		if UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.LeftControl) then vert = vert - 1 end
-		if flyUpHeld then vert = vert + 1 end
-		if flyDownHeld then vert = vert - 1 end
-		vert = math.clamp(vert, -1, 1)
-
-		root.AssemblyLinearVelocity = horiz + Vector3.new(0, vert * flyVertSpeed, 0)
-	end)
-end
--- ========== TAB 1: หลัก (Speed / Jump) ==========
-local mainPage = scrollPage("Main")
-
-label(mainPage, "ความเร็วเดิน", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-sSpeed = slider(mainPage, "ความเร็ว", 16, 500, DEFAULT_SPEED, 1, "%d", function(v)
-	speedValue = v
-	speedActive = true
-	local hum = getHumanoid()
-	if hum then hum.WalkSpeed = v end
-	if speedBtn then
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-	end
-end)
-speedBtn = button(mainPage, "ความเร็ว: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-speedBtn.MouseButton1Click:Connect(function()
-	speedActive = not speedActive
-	speedBtn.Text = speedActive and "ความเร็ว: เปิด" or "ความเร็ว: ปิด"
-	speedBtn.BackgroundColor3 = speedActive and C.accent or C.panel
-	local hum = getHumanoid()
-	if hum then
-		if speedActive then
-			hum.WalkSpeed = speedValue
-		else
-			hum.WalkSpeed = DEFAULT_SPEED
-		end
-	end
-	notify(speedActive and ("ความเร็ว " .. speedValue) or "ความเร็ว: ปิด")
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = mainPage })
-
-label(mainPage, "พลังกระโดด", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-sJump = slider(mainPage, "กระโดด", 50, 500, DEFAULT_JUMP, 1, "%d", function(v)
-	jumpValue = v
-	jumpActive = true
-	local hum = getHumanoid()
-	if hum then
-		if hum.UseJumpPower then
-			hum.JumpPower = v
-		else
-			hum.JumpHeight = (v * v) / (2 * math.max(Workspace.Gravity, 1))
-		end
-	end
-	if jumpBtn then
-		jumpBtn.Text = "กระโดด: เปิด"
-		jumpBtn.BackgroundColor3 = C.accent
-	end
-end)
-jumpBtn = button(mainPage, "กระโดด: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-jumpBtn.MouseButton1Click:Connect(function()
-	jumpActive = not jumpActive
-	jumpBtn.Text = jumpActive and "กระโดด: เปิด" or "กระโดด: ปิด"
-	jumpBtn.BackgroundColor3 = jumpActive and C.accent or C.panel
-	local hum = getHumanoid()
-	if hum then
-		if jumpActive then
-			if hum.UseJumpPower then hum.JumpPower = jumpValue
-			else hum.JumpHeight = (jumpValue * jumpValue) / (2 * math.max(Workspace.Gravity, 1)) end
-		else
-			if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-			else hum.JumpHeight = 7.2 end
-		end
-	end
-	notify(jumpActive and ("กระโดด " .. jumpValue) or "กระโดด: ปิด")
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = mainPage })
-
-local mainResetBtn = button(mainPage, "รีเซ็ตค่า Speed / Jump", 13, C.gray, nil, { Size = UDim2.new(1, 0, 0, 32) })
-mainResetBtn.MouseButton1Click:Connect(function()
-	speedActive = false
-	jumpActive = false
-	speedValue = DEFAULT_SPEED
-	jumpValue = DEFAULT_JUMP
-	sSpeed.set(DEFAULT_SPEED, false)
-	sJump.set(DEFAULT_JUMP, false)
-	speedBtn.Text = "ความเร็ว: ปิด"
-	speedBtn.BackgroundColor3 = C.panel
-	jumpBtn.Text = "กระโดด: ปิด"
-	jumpBtn.BackgroundColor3 = C.panel
-	local hum = getHumanoid()
-	if hum then
-		hum.WalkSpeed = DEFAULT_SPEED
-		if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-		else hum.JumpHeight = 7.2 end
-	end
-	notify("รีเซ็ต Speed / Jump")
-end)
-
-label(mainPage, "💡 เลื่อนสไลเดอร์ = เปิดใช้งานทันที\nกดปุ่มเพื่อปิด/เปิดซ้ำได้", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
-
--- ========== TAB 2: ลอยตัว (Fly + Pad + Mobile ▲▼) ==========
-local flyPage = scrollPage("Fly")
-
-label(flyPage, "ระบบบิน (Fly)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-
-flyBtn = button(flyPage, "บิน: ปิด", 14, C.gray, nil, { Size = UDim2.new(1, 0, 0, 42) })
-
-local function toggleFly()
-	if flyOn then
-		stopFly()
-		flyBtn.Text = "บิน: ปิด"
-		flyBtn.BackgroundColor3 = C.gray
-		notify("หยุดบิน")
-	else
-		startFly()
-		flyBtn.Text = "บิน: เปิด"
-		flyBtn.BackgroundColor3 = C.green
-		notify("กำลังบิน")
-	end
-end
-
-attachLongPress(flyBtn, "บิน", toggleFly)
-
-label(flyPage, "💡 กดค้าง 0.5 วิ -> ปุ่มลอย [ บิน | ✥ ]\n✥ = ลาก / แตะ = ล็อค", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
-
-label(flyPage, "ความเร็วบิน (แนวนอน)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-sFlySpeed = slider(flyPage, "ความเร็วบิน", 10, 300, 50, 1, "%d", function(v)
-	flySpeed = v
-end)
-
-label(flyPage, "ความเร็วขึ้น/ลง (แนวตั้ง)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-sFlyVert = slider(flyPage, "ขึ้น/ลง", 10, 200, 50, 1, "%d", function(v)
-	flyVertSpeed = v
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = flyPage })
-
-label(flyPage,
-	"🎮 ปุ่มควบคุม Fly:\n• W/A/S/D = บินแนวนอน (PC)\n• Joystick = บินแนวนอน (มือถือ)\n• Space หรือ ▲ = ขึ้น\n• Shift/Ctrl หรือ ▼ = ลง",
-	12, { Size = UDim2.new(1, 0, 0, 88), TextColor3 = C.dim })
-	-- ========== TAB 3: แรงโน้มถ่วง (Gravity) ==========
-local gravPage = scrollPage("Gravity")
-
-label(gravPage, "แรงโน้มถ่วง (Workspace.Gravity)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-label(gravPage, "ค่าน้อย = ลอยสูง / ค่ามาก = ตกเร็ว", 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.dim })
-
-sGravity = slider(gravPage, "แรงโน้มถ่วง", 0, 500, math.floor(DEFAULT_GRAVITY), 1, "%d", function(v)
-	gravityValue = v
-	gravityActive = true
-	Workspace.Gravity = v
-	if gravityBtn then
-		gravityBtn.Text = "แรงโน้มถ่วง: เปิด"
-		gravityBtn.BackgroundColor3 = C.accent
-	end
-end)
-
-gravityBtn = button(gravPage, "แรงโน้มถ่วง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-gravityBtn.MouseButton1Click:Connect(function()
-	gravityActive = not gravityActive
-	gravityBtn.Text = gravityActive and "แรงโน้มถ่วง: เปิด" or "แรงโน้มถ่วง: ปิด"
-	gravityBtn.BackgroundColor3 = gravityActive and C.accent or C.panel
-	if gravityActive then
-		Workspace.Gravity = gravityValue
-	else
-		Workspace.Gravity = DEFAULT_GRAVITY
-	end
-	notify(gravityActive and ("แรงโน้มถ่วง " .. gravityValue) or "แรงโน้มถ่วง: ปิด")
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = gravPage })
-
-local gravResetBtn = button(gravPage, "รีเซ็ตแรงโน้มถ่วง", 13, C.gray, nil, { Size = UDim2.new(1, 0, 0, 32) })
-gravResetBtn.MouseButton1Click:Connect(function()
-	gravityActive = false
-	gravityValue = DEFAULT_GRAVITY
-	sGravity.set(math.floor(DEFAULT_GRAVITY), false)
-	gravityBtn.Text = "แรงโน้มถ่วง: ปิด"
-	gravityBtn.BackgroundColor3 = C.panel
-	Workspace.Gravity = DEFAULT_GRAVITY
-	notify("รีเซ็ตแรงโน้มถ่วง")
-end)
-
--- ========== TAB 4: เคลื่อนไหว (Noclip + InfJump) ==========
-local movePage = scrollPage("Movement")
-
-label(movePage, "ทะลุกำแพง (Noclip)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-
-noclipBtn = button(movePage, "ทะลุกำแพง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 38) })
-noclipBtn.MouseButton1Click:Connect(function()
-	noclipOn = not noclipOn
-	noclipToken = noclipToken + 1
-	local token = noclipToken
-	noclipBtn.Text = "ทะลุกำแพง: " .. (noclipOn and "เปิด" or "ปิด")
-	noclipBtn.BackgroundColor3 = noclipOn and C.accent or C.panel
-	if not noclipOn then
-		local ch = LP.Character
-		if ch then
-			for _, part in ipairs(ch:GetDescendants()) do
-				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-					pcall(function() part.CanCollide = true end)
-				end
-			end
-		end
-		notify("ทะลุกำแพง: ปิด")
-		return
-	end
-	notify("ทะลุกำแพง: เปิด")
-	task.spawn(function()
-		while noclipOn and token == noclipToken do
-			local ch = LP.Character
-			if ch then
-				for _, part in ipairs(ch:GetDescendants()) do
-					if part:IsA("BasePart") then
-						pcall(function() part.CanCollide = false end)
-					end
-				end
-			end
-			task.wait(0.05)
-		end
-	end)
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = movePage })
-
-label(movePage, "กระโดดไม่จำกัด (Infinite Jump)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-
-infJumpBtn = button(movePage, "กระโดดไม่จำกัด: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 38) })
-infJumpBtn.MouseButton1Click:Connect(function()
-	infJumpOn = not infJumpOn
-	infJumpBtn.Text = "กระโดดไม่จำกัด: " .. (infJumpOn and "เปิด" or "ปิด")
-	infJumpBtn.BackgroundColor3 = infJumpOn and C.accent or C.panel
-	notify(infJumpOn and "กระโดดไม่จำกัด: เปิด" or "กระโดดไม่จำกัด: ปิด")
-end)
-
-label(movePage, "💡 เปิดแล้วกด Space กลางอากาศได้เรื่อยๆ\n⚠️ ระวังตกแมพเวลาทะลุกำแพง", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
-
--- ========== TAB 5: ทางลัด (Presets) ==========
-local presetPage = scrollPage("Preset")
-
-label(presetPage, "ทางลัด — กดเพื่อตั้งค่าหลายอย่างพร้อมกัน", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-
-local function applyPreset(preset)
-	if preset == "speed50" then
-		speedValue = 50
-		speedActive = true
-		sSpeed.set(50, false)
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then hum.WalkSpeed = 50 end
-		notify("Speed 50")
-	elseif preset == "speed100" then
-		speedValue = 100
-		speedActive = true
-		sSpeed.set(100, false)
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then hum.WalkSpeed = 100 end
-		notify("Speed 100")
-	elseif preset == "speed200" then
-		speedValue = 200
-		speedActive = true
-		sSpeed.set(200, false)
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then hum.WalkSpeed = 200 end
-		notify("Speed 200")
-	elseif preset == "superjump" then
-		jumpValue = 200
-		jumpActive = true
-		sJump.set(200, false)
-		jumpBtn.Text = "กระโดด: เปิด"
-		jumpBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then
-			if hum.UseJumpPower then hum.JumpPower = 200
-			else hum.JumpHeight = (200 * 200) / (2 * math.max(Workspace.Gravity, 1)) end
-		end
-		notify("Super Jump 200")
-	elseif preset == "moongrav" then
-		gravityValue = 50
-		gravityActive = true
-		sGravity.set(50, false)
-		gravityBtn.Text = "แรงโน้มถ่วง: เปิด"
-		gravityBtn.BackgroundColor3 = C.accent
-		Workspace.Gravity = 50
-		notify("Moon Gravity 50")
-	elseif preset == "resetall" then
-		speedActive = false
-		jumpActive = false
-		gravityActive = false
-		noclipOn = false
-		noclipToken = noclipToken + 1
-		infJumpOn = false
-		if flyOn then stopFly() end
-
-		speedValue = DEFAULT_SPEED
-		jumpValue = DEFAULT_JUMP
-		gravityValue = DEFAULT_GRAVITY
-		sSpeed.set(DEFAULT_SPEED, false)
-		sJump.set(DEFAULT_JUMP, false)
-		sGravity.set(math.floor(DEFAULT_GRAVITY), false)
-
-		speedBtn.Text = "ความเร็ว: ปิด"
-		speedBtn.BackgroundColor3 = C.panel
-		jumpBtn.Text = "กระโดด: ปิด"
-		jumpBtn.BackgroundColor3 = C.panel
-		gravityBtn.Text = "แรงโน้มถ่วง: ปิด"
-		gravityBtn.BackgroundColor3 = C.panel
-		noclipBtn.Text = "ทะลุกำแพง: ปิด"
-		noclipBtn.BackgroundColor3 = C.panel
-		infJumpBtn.Text = "กระโดดไม่จำกัด: ปิด"
-		infJumpBtn.BackgroundColor3 = C.panel
-		flyBtn.Text = "บิน: ปิด"
-		flyBtn.BackgroundColor3 = C.gray
-
-		local hum = getHumanoid()
-		if hum then
-			hum.WalkSpeed = DEFAULT_SPEED
-			if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-			else hum.JumpHeight = 7.2 end
-			hum.PlatformStand = false
-		end
-		Workspace.Gravity = DEFAULT_GRAVITY
-
-		local ch = LP.Character
-		if ch then
-			for _, part in ipairs(ch:GetDescendants()) do
-				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-					pcall(function() part.CanCollide = true end)
-				end
-			end
-		end
-		notify("รีเซ็ตทุกอย่าง")
-	end
-end
-
-local presetGrid = new("Frame", { Size = UDim2.new(1, 0, 0, 10), BackgroundTransparency = 1, Parent = presetPage, AutomaticSize = Enum.AutomaticSize.Y })
-new("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 44), CellPadding = UDim2.new(0, 6, 0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = presetGrid })
-
-local function presetBtn(text, key, color, order)
-	return button(presetGrid, text, 13, color or C.accent, function()
-		applyPreset(key)
-	end, { LayoutOrder = order })
-end
-
-presetBtn("Speed 50", "speed50", C.panel, 1)
-presetBtn("Speed 100", "speed100", C.panel, 2)
-presetBtn("Speed 200", "speed200", C.panel, 3)
-presetBtn("Super Jump", "superjump", C.panel, 4)
-presetBtn("Moon Gravity", "moongrav", C.blue, 5)
-presetBtn("Reset All", "resetall", Color3.fromRGB(220, 70, 70), 6)
-
-label(presetPage, "💡 ปุ่มทางลัดจะตั้งค่าและเปิดใช้งานทันที", 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.dim })
--- ========== TAB 6: ตั้งค่า (Settings) ==========
-local settingsPage = scrollPage("Settings")
-
-slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
-	uiScale.Scale = v
-end)
-
-slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
-	fontScale = v / 14
-	applyFont()
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = settingsPage })
-
-label(settingsPage, "ข้อมูล", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-label(settingsPage, "RightShift = ซ่อน / แสดงเมนู\nปุ่มโลโก้ลอย = แตะเพื่อเปิด/ปิดเมนู\nกดค้างปุ่มบิน 0.5 วิ = เปิด Pad [ บิน | ✥ ]", 12, { Size = UDim2.new(1, 0, 0, 60), TextColor3 = C.dim })
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = settingsPage })
-
-local destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 34) })
-
--- ========== LOOPS ==========
-connect(RunService.Heartbeat, function()
-	local hum = getHumanoid()
-	if hum then
-		if speedActive then hum.WalkSpeed = speedValue end
-		if jumpActive then
-			if hum.UseJumpPower then
-				hum.JumpPower = jumpValue
-			else
-				hum.JumpHeight = (jumpValue * jumpValue) / (2 * math.max(Workspace.Gravity, 1))
-			end
-		end
-	end
-	if gravityActive then
-		if Workspace.Gravity ~= gravityValue then
-			Workspace.Gravity = gravityValue
-		end
-	end
-end)
-
--- InfJump
-connect(UIS.JumpRequest, function()
-	if not infJumpOn then return end
-	local hum = getHumanoid()
-	if hum then
-		pcall(function()
-			hum:ChangeState(Enum.HumanoidStateType.Jumping)
-		end)
-	end
-end)
-
--- Respawning: re-apply mods
-connect(LP.CharacterAdded, function(character)
-	task.wait(0.5)
-	local hum = character:FindFirstChildOfClass("Humanoid")
-	if not hum then return end
-
-	if speedActive then hum.WalkSpeed = speedValue end
-	if jumpActive then
-		if hum.UseJumpPower then hum.JumpPower = jumpValue
-		else hum.JumpHeight = (jumpValue * jumpValue) / (2 * math.max(Workspace.Gravity, 1)) end
-	end
-	if gravityActive then Workspace.Gravity = gravityValue end
-end)
-
--- ========== Mobile logo button ==========
-local fab = new("ImageButton", {
-	Name = "TotoButton", Position = UDim2.new(0, 20, 0.5, -26), Size = UDim2.fromOffset(52, 52),
-	BackgroundColor3 = C.bg, BorderSizePixel = 0, Image = LOGO,
-	ScaleType = Enum.ScaleType.Fit, AutoButtonColor = false, Active = true, Parent = gui,
-})
-corner(fab, 10)
-new("UIStroke", { Color = C.accent, Thickness = 2, Parent = fab })
-local fabInfo = makeDraggable(fab, fab, function() return 1 end)
-fab.MouseButton1Click:Connect(function()
-	if fabInfo.moved then return end
-	win.Visible = not win.Visible
-end)
-
-connect(UIS.InputBegan, function(i, gp)
-	if gp then return end
-	if i.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
-end)
-
--- ========== Cleanup ==========
-local function destroyAll()
-	if flyOn then stopFly() end
-	noclipOn = false
-	noclipToken = noclipToken + 1
-	infJumpOn = false
-	speedActive = false
-	jumpActive = false
-	gravityActive = false
-
-	local hum = getHumanoid()
-	if hum then
-		hum.WalkSpeed = DEFAULT_SPEED
-		if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-		else hum.JumpHeight = 7.2 end
-		hum.PlatformStand = false
-	end
-	Workspace.Gravity = DEFAULT_GRAVITY
-
-	local ch = LP.Character
-	if ch then
-		for _, part in ipairs(ch:GetDescendants()) do
-			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-				pcall(function() part.CanCollide = true end)
-			end
-		end
-	end
-
-	for _, c in ipairs(conns) do
-		pcall(function() c:Disconnect() end)
-	end
-	for _, pad in pairs(pads) do
-		pcall(function() pad:Destroy() end)
-	end
-	pcall(function() gui:Destroy() end)
-end
-destroyBtn.MouseButton1Click:Connect(destroyAll)
-
--- ========== Init ==========
-showPage("Main")
-notify("พร้อมใช้งาน")
--- ========== TAB 1: หลัก (Speed / Jump) ==========
-local mainPage = scrollPage("Main")
-
-label(mainPage, "ความเร็วเดิน", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-sSpeed = slider(mainPage, "ความเร็ว", 16, 500, DEFAULT_SPEED, 1, "%d", function(v)
-	speedValue = v
-	speedActive = true
-	local hum = getHumanoid()
-	if hum then hum.WalkSpeed = v end
-	if speedBtn then
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-	end
-end)
-speedBtn = button(mainPage, "ความเร็ว: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-speedBtn.MouseButton1Click:Connect(function()
-	speedActive = not speedActive
-	speedBtn.Text = speedActive and "ความเร็ว: เปิด" or "ความเร็ว: ปิด"
-	speedBtn.BackgroundColor3 = speedActive and C.accent or C.panel
-	local hum = getHumanoid()
-	if hum then
-		if speedActive then hum.WalkSpeed = speedValue
-		else hum.WalkSpeed = DEFAULT_SPEED end
-	end
-	notify(speedActive and ("ความเร็ว " .. speedValue) or "ความเร็ว: ปิด")
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = mainPage })
-
-label(mainPage, "พลังกระโดด", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-sJump = slider(mainPage, "กระโดด", 50, 500, DEFAULT_JUMP, 1, "%d", function(v)
-	jumpValue = v
-	jumpActive = true
-	local hum = getHumanoid()
-	if hum then
-		if hum.UseJumpPower then hum.JumpPower = v
-		else hum.JumpHeight = (v * v) / (2 * math.max(Workspace.Gravity, 1)) end
-	end
-	if jumpBtn then
-		jumpBtn.Text = "กระโดด: เปิด"
-		jumpBtn.BackgroundColor3 = C.accent
-	end
-end)
-jumpBtn = button(mainPage, "กระโดด: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-jumpBtn.MouseButton1Click:Connect(function()
-	jumpActive = not jumpActive
-	jumpBtn.Text = jumpActive and "กระโดด: เปิด" or "กระโดด: ปิด"
-	jumpBtn.BackgroundColor3 = jumpActive and C.accent or C.panel
-	local hum = getHumanoid()
-	if hum then
-		if jumpActive then
-			if hum.UseJumpPower then hum.JumpPower = jumpValue
-			else hum.JumpHeight = (jumpValue * jumpValue) / (2 * math.max(Workspace.Gravity, 1)) end
-		else
-			if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-			else hum.JumpHeight = 7.2 end
-		end
-	end
-	notify(jumpActive and ("กระโดด " .. jumpValue) or "กระโดด: ปิด")
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = mainPage })
-
-local mainResetBtn = button(mainPage, "รีเซ็ตค่า Speed / Jump", 13, C.gray, nil, { Size = UDim2.new(1, 0, 0, 32) })
-mainResetBtn.MouseButton1Click:Connect(function()
-	speedActive = false
-	jumpActive = false
-	speedValue = DEFAULT_SPEED
-	jumpValue = DEFAULT_JUMP
-	sSpeed.set(DEFAULT_SPEED, false)
-	sJump.set(DEFAULT_JUMP, false)
-	speedBtn.Text = "ความเร็ว: ปิด"
-	speedBtn.BackgroundColor3 = C.panel
-	jumpBtn.Text = "กระโดด: ปิด"
-	jumpBtn.BackgroundColor3 = C.panel
-	local hum = getHumanoid()
-	if hum then
-		hum.WalkSpeed = DEFAULT_SPEED
-		if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-		else hum.JumpHeight = 7.2 end
-	end
-	notify("รีเซ็ต Speed / Jump")
-end)
-
-label(mainPage, "💡 เลื่อนสไลเดอร์ = เปิดใช้งานทันที\nกดปุ่มเพื่อปิด/เปิดซ้ำได้", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
-
--- ========== TAB 2: ลอยตัว (Fly v2 + Pad + Mobile + Speed Slider) ==========
-local flyPage = scrollPage("Fly")
-
-label(flyPage, "ระบบบิน (Fly v2)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-
-flyBtn = button(flyPage, "บิน: ปิด", 14, C.gray, nil, { Size = UDim2.new(1, 0, 0, 42) })
-
-local function toggleFly()
-	if flyOn then
-		stopFly()
-		flyBtn.Text = "บิน: ปิด"
-		flyBtn.BackgroundColor3 = C.gray
-		notify("หยุดบิน")
-	else
-		startFly()
-		flyBtn.Text = "บิน: เปิด"
-		flyBtn.BackgroundColor3 = C.green
-		notify("กำลังบิน")
-	end
-end
-
-attachLongPress(flyBtn, "บิน", toggleFly)
-
-label(flyPage, "💡 กดค้าง 0.5 วิ -> ปุ่มลอย [ บิน | ✥ ]\n✥ = ลาก / แตะ = ล็อค", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = flyPage })
-
-label(flyPage, "ความเร็วบิน", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-sFlySpeed = slider(flyPage, "ความเร็วบิน", 10, 300, DEFAULT_FLY_SPEED, 1, "%d", function(v)
-	flySpeed = v
-end)
-
-local flyResetSpeedBtn = button(flyPage, "รีเซ็ตความเร็วบิน", 13, C.gray, nil, { Size = UDim2.new(1, 0, 0, 32) })
-flyResetSpeedBtn.MouseButton1Click:Connect(function()
-	flySpeed = DEFAULT_FLY_SPEED
-	sFlySpeed.set(DEFAULT_FLY_SPEED, false)
-	notify("รีเซ็ตความเร็วบิน = " .. DEFAULT_FLY_SPEED)
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = flyPage })
-
-label(flyPage,
-	"🎮 ปุ่มควบคุม Fly:\n• W/A/S/D = บินแนวนอน (PC)\n• Joystick = บินแนวนอน (มือถือ)\n• Space หรือ ▲ = ขึ้น\n• Shift/Ctrl หรือ ▼ = ลง\n• E = เปิด/ปิดบิน (PC)",
-	12, { Size = UDim2.new(1, 0, 0, 110), TextColor3 = C.dim })
-	-- ========== TAB 3: แรงโน้มถ่วง (Gravity) ==========
-local gravPage = scrollPage("Gravity")
-
-label(gravPage, "แรงโน้มถ่วง (Workspace.Gravity)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-label(gravPage, "ค่าน้อย = ลอยสูง / ค่ามาก = ตกเร็ว", 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.dim })
-
-sGravity = slider(gravPage, "แรงโน้มถ่วง", 0, 500, math.floor(DEFAULT_GRAVITY), 1, "%d", function(v)
-	gravityValue = v
-	gravityActive = true
-	Workspace.Gravity = v
-	if gravityBtn then
-		gravityBtn.Text = "แรงโน้มถ่วง: เปิด"
-		gravityBtn.BackgroundColor3 = C.accent
-	end
-end)
-
-gravityBtn = button(gravPage, "แรงโน้มถ่วง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-gravityBtn.MouseButton1Click:Connect(function()
-	gravityActive = not gravityActive
-	gravityBtn.Text = gravityActive and "แรงโน้มถ่วง: เปิด" or "แรงโน้มถ่วง: ปิด"
-	gravityBtn.BackgroundColor3 = gravityActive and C.accent or C.panel
-	if gravityActive then
-		Workspace.Gravity = gravityValue
-	else
-		Workspace.Gravity = DEFAULT_GRAVITY
-	end
-	notify(gravityActive and ("แรงโน้มถ่วง " .. gravityValue) or "แรงโน้มถ่วง: ปิด")
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = gravPage })
-
-local gravResetBtn = button(gravPage, "รีเซ็ตแรงโน้มถ่วง", 13, C.gray, nil, { Size = UDim2.new(1, 0, 0, 32) })
-gravResetBtn.MouseButton1Click:Connect(function()
-	gravityActive = false
-	gravityValue = DEFAULT_GRAVITY
-	sGravity.set(math.floor(DEFAULT_GRAVITY), false)
-	gravityBtn.Text = "แรงโน้มถ่วง: ปิด"
-	gravityBtn.BackgroundColor3 = C.panel
-	Workspace.Gravity = DEFAULT_GRAVITY
-	notify("รีเซ็ตแรงโน้มถ่วง")
-end)
-
--- ========== TAB 4: เคลื่อนไหว (Noclip + InfJump) ==========
-local movePage = scrollPage("Movement")
-
-label(movePage, "ทะลุกำแพง (Noclip)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-
-noclipBtn = button(movePage, "ทะลุกำแพง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 38) })
-noclipBtn.MouseButton1Click:Connect(function()
-	noclipOn = not noclipOn
-	noclipToken = noclipToken + 1
-	local token = noclipToken
-	noclipBtn.Text = "ทะลุกำแพง: " .. (noclipOn and "เปิด" or "ปิด")
-	noclipBtn.BackgroundColor3 = noclipOn and C.accent or C.panel
-	if not noclipOn then
-		local ch = LP.Character
-		if ch then
-			for _, part in ipairs(ch:GetDescendants()) do
-				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-					pcall(function() part.CanCollide = true end)
-				end
-			end
-		end
-		notify("ทะลุกำแพง: ปิด")
-		return
-	end
-	notify("ทะลุกำแพง: เปิด")
-	task.spawn(function()
-		while noclipOn and token == noclipToken do
-			local ch = LP.Character
-			if ch then
-				for _, part in ipairs(ch:GetDescendants()) do
-					if part:IsA("BasePart") then
-						pcall(function() part.CanCollide = false end)
-					end
-				end
-			end
-			task.wait(0.05)
-		end
-	end)
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = movePage })
-
-label(movePage, "กระโดดไม่จำกัด (Infinite Jump)", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-
-infJumpBtn = button(movePage, "กระโดดไม่จำกัด: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 38) })
-infJumpBtn.MouseButton1Click:Connect(function()
-	infJumpOn = not infJumpOn
-	infJumpBtn.Text = "กระโดดไม่จำกัด: " .. (infJumpOn and "เปิด" or "ปิด")
-	infJumpBtn.BackgroundColor3 = infJumpOn and C.accent or C.panel
-	notify(infJumpOn and "กระโดดไม่จำกัด: เปิด" or "กระโดดไม่จำกัด: ปิด")
-end)
-
-label(movePage, "💡 เปิดแล้วกด Space กลางอากาศได้เรื่อยๆ\n⚠️ ระวังตกแมพเวลาทะลุกำแพง", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
-
--- ========== TAB 5: ทางลัด (Presets) ==========
-local presetPage = scrollPage("Preset")
-
-label(presetPage, "ทางลัด — กดเพื่อตั้งค่าหลายอย่างพร้อมกัน", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-
-local function applyPreset(preset)
-	if preset == "speed50" then
-		speedValue = 50
-		speedActive = true
-		sSpeed.set(50, false)
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then hum.WalkSpeed = 50 end
-		notify("Speed 50")
-	elseif preset == "speed100" then
-		speedValue = 100
-		speedActive = true
-		sSpeed.set(100, false)
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then hum.WalkSpeed = 100 end
-		notify("Speed 100")
-	elseif preset == "speed200" then
-		speedValue = 200
-		speedActive = true
-		sSpeed.set(200, false)
-		speedBtn.Text = "ความเร็ว: เปิด"
-		speedBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then hum.WalkSpeed = 200 end
-		notify("Speed 200")
-	elseif preset == "superjump" then
-		jumpValue = 200
-		jumpActive = true
-		sJump.set(200, false)
-		jumpBtn.Text = "กระโดด: เปิด"
-		jumpBtn.BackgroundColor3 = C.accent
-		local hum = getHumanoid()
-		if hum then
-			if hum.UseJumpPower then hum.JumpPower = 200
-			else hum.JumpHeight = (200 * 200) / (2 * math.max(Workspace.Gravity, 1)) end
-		end
-		notify("Super Jump 200")
-	elseif preset == "moongrav" then
-		gravityValue = 50
-		gravityActive = true
-		sGravity.set(50, false)
-		gravityBtn.Text = "แรงโน้มถ่วง: เปิด"
-		gravityBtn.BackgroundColor3 = C.accent
-		Workspace.Gravity = 50
-		notify("Moon Gravity 50")
-	elseif preset == "resetall" then
-		speedActive = false
-		jumpActive = false
-		gravityActive = false
-		noclipOn = false
-		noclipToken = noclipToken + 1
-		infJumpOn = false
-		if flyOn then stopFly() end
-
-		speedValue = DEFAULT_SPEED
-		jumpValue = DEFAULT_JUMP
-		gravityValue = DEFAULT_GRAVITY
-		flySpeed = DEFAULT_FLY_SPEED
-		sSpeed.set(DEFAULT_SPEED, false)
-		sJump.set(DEFAULT_JUMP, false)
-		sGravity.set(math.floor(DEFAULT_GRAVITY), false)
-		sFlySpeed.set(DEFAULT_FLY_SPEED, false)
-
-		speedBtn.Text = "ความเร็ว: ปิด"
-		speedBtn.BackgroundColor3 = C.panel
-		jumpBtn.Text = "กระโดด: ปิด"
-		jumpBtn.BackgroundColor3 = C.panel
-		gravityBtn.Text = "แรงโน้มถ่วง: ปิด"
-		gravityBtn.BackgroundColor3 = C.panel
-		noclipBtn.Text = "ทะลุกำแพง: ปิด"
-		noclipBtn.BackgroundColor3 = C.panel
-		infJumpBtn.Text = "กระโดดไม่จำกัด: ปิด"
-		infJumpBtn.BackgroundColor3 = C.panel
-		flyBtn.Text = "บิน: ปิด"
-		flyBtn.BackgroundColor3 = C.gray
-
-		local hum = getHumanoid()
-		if hum then
-			hum.WalkSpeed = DEFAULT_SPEED
-			if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-			else hum.JumpHeight = 7.2 end
-			hum.PlatformStand = false
-		end
-		Workspace.Gravity = DEFAULT_GRAVITY
-
-		local ch = LP.Character
-		if ch then
-			for _, part in ipairs(ch:GetDescendants()) do
-				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-					pcall(function() part.CanCollide = true end)
-				end
-			end
-		end
-		notify("รีเซ็ตทุกอย่าง")
-	end
-end
-
-local presetGrid = new("Frame", { Size = UDim2.new(1, 0, 0, 10), BackgroundTransparency = 1, Parent = presetPage, AutomaticSize = Enum.AutomaticSize.Y })
-new("UIGridLayout", { CellSize = UDim2.new(0.5, -3, 0, 44), CellPadding = UDim2.new(0, 6, 0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = presetGrid })
-
-local function presetBtn(text, key, color, order)
-	return button(presetGrid, text, 13, color or C.accent, function()
-		applyPreset(key)
-	end, { LayoutOrder = order })
-end
-
-presetBtn("Speed 50", "speed50", C.panel, 1)
-presetBtn("Speed 100", "speed100", C.panel, 2)
-presetBtn("Speed 200", "speed200", C.panel, 3)
-presetBtn("Super Jump", "superjump", C.panel, 4)
-presetBtn("Moon Gravity", "moongrav", C.blue, 5)
-presetBtn("Reset All", "resetall", Color3.fromRGB(220, 70, 70), 6)
-
-label(presetPage, "💡 ปุ่มทางลัดจะตั้งค่าและเปิดใช้งานทันที", 11, { Size = UDim2.new(1, 0, 0, 16), TextColor3 = C.dim })
--- ========== TAB 6: ตั้งค่า (Settings) ==========
-local settingsPage = scrollPage("Settings")
-
-slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
-	uiScale.Scale = v
-end)
-
-slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
-	fontScale = v / 14
-	applyFont()
-end)
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = settingsPage })
-
-label(settingsPage, "ข้อมูล", 13, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-label(settingsPage, "RightShift = ซ่อน / แสดงเมนู\nปุ่มโลโก้ลอย = แตะเพื่อเปิด/ปิดเมนู\nกดค้างปุ่มบิน 0.5 วิ = เปิด Pad [ บิน | ✥ ]\nE (PC) = เปิด/ปิดบิน", 12, { Size = UDim2.new(1, 0, 0, 80), TextColor3 = C.dim })
-
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = settingsPage })
-
-local destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 34) })
-
--- ========== LOOPS ==========
-connect(RunService.Heartbeat, function()
-	local hum = getHumanoid()
-	if hum then
-		if speedActive then hum.WalkSpeed = speedValue end
-		if jumpActive then
-			if hum.UseJumpPower then
-				hum.JumpPower = jumpValue
-			else
-				hum.JumpHeight = (jumpValue * jumpValue) / (2 * math.max(Workspace.Gravity, 1))
-			end
-		end
-	end
-	if gravityActive then
-		if Workspace.Gravity ~= gravityValue then
-			Workspace.Gravity = gravityValue
-		end
-	end
-end)
-
--- InfJump
-connect(UIS.JumpRequest, function()
-	if not infJumpOn then return end
-	local hum = getHumanoid()
-	if hum then
-		pcall(function()
-			hum:ChangeState(Enum.HumanoidStateType.Jumping)
-		end)
-	end
-end)
-
--- E key = toggle Fly (PC)
-connect(UIS.InputBegan, function(input, processed)
-	if UIS:GetFocusedTextBox() then return end
-	if processed then return end
-	if input.KeyCode == Enum.KeyCode.E then
-		if flyOn then
-			stopFly()
-			if flyBtn then
-				flyBtn.Text = "บิน: ปิด"
-				flyBtn.BackgroundColor3 = C.gray
-			end
-			notify("หยุดบิน")
-		else
-			startFly()
-			if flyBtn then
-				flyBtn.Text = "บิน: เปิด"
-				flyBtn.BackgroundColor3 = C.green
-			end
-			notify("กำลังบิน")
-		end
-	end
-end)
-
--- Respawning: re-apply mods + clear fly
-connect(LP.CharacterAdded, function(character)
 	stopFly()
-	if flyBtn then
-		flyBtn.Text = "บิน: ปิด"
-		flyBtn.BackgroundColor3 = C.gray
+	local root, hum = getRoot(), getHum()
+	if not root or not hum then return end
+	flyBV = new("BodyVelocity", {
+		MaxForce = Vector3.new(1e9, 1e9, 1e9),
+		Velocity = Vector3.new(0, 0, 0), Parent = root,
+	})
+	flyBG = new("BodyGyro", {
+		MaxTorque = Vector3.new(1e9, 1e9, 1e9),
+		P = 9e4, CFrame = root.CFrame, Parent = root,
+	})
+	hum.PlatformStand = true
+end
+
+local function updateFly()
+	if not State.Fly then return end
+	local root, hum, cam = getRoot(), getHum(), getCam()
+	if not (root and hum and cam) then return end
+	if not flyBV or not flyBG or flyBV.Parent ~= root then
+		startFly()
+		if not flyBV then return end
 	end
-	task.wait(0.5)
-	local hum = character:FindFirstChildOfClass("Humanoid")
-	if not hum then return end
-	if speedActive then hum.WalkSpeed = speedValue end
-	if jumpActive then
-		if hum.UseJumpPower then hum.JumpPower = jumpValue
-		else hum.JumpHeight = (jumpValue * jumpValue) / (2 * math.max(Workspace.Gravity, 1)) end
+	if not hum.PlatformStand then hum.PlatformStand = true end
+
+	local look = cam.CFrame.LookVector
+	local right = cam.CFrame.RightVector
+	local mv = getMoveVector()
+	local dir = look * (-mv.Z) + right * mv.X
+
+	local up = 0
+	if not UIS:GetFocusedTextBox() then
+		if keyDown(Enum.KeyCode.Space) or keyDown(Enum.KeyCode.E) or flyUpHeld then up = up + 1 end
+		if keyDown(Enum.KeyCode.LeftControl) or keyDown(Enum.KeyCode.Q) or flyDownHeld then up = up - 1 end
+	else
+		if flyUpHeld then up = up + 1 end
+		if flyDownHeld then up = up - 1 end
 	end
-	if gravityActive then Workspace.Gravity = gravityValue end
+	dir = dir + Vector3.new(0, up, 0)
+	if dir.Magnitude > 1 then dir = dir.Unit end
+
+	flyBV.Velocity = dir * State.FlySpeed
+	local flat = Vector3.new(look.X, 0, look.Z)
+	if flat.Magnitude > 0.01 then
+		flyBG.CFrame = CFrame.lookAt(root.Position, root.Position + flat)
+	end
+end
+
+-- ========== NOCLIP LOGIC ==========
+local NoclipCache = {}
+local function restoreNoclip()
+	for part in pairs(NoclipCache) do
+		if part and part.Parent then part.CanCollide = true end
+	end
+	NoclipCache = {}
+end
+
+connect(RunService.Stepped, function()
+	if State.Noclip then
+		local char = getChar()
+		if char then
+			for _, p in ipairs(char:GetDescendants()) do
+				if p:IsA("BasePart") and p.CanCollide then
+					NoclipCache[p] = true
+					p.CanCollide = false
+				end
+			end
+		end
+	end
 end)
 
--- ========== Mobile logo button ==========
+-- ========== ESP LOGIC ==========
+local ESPObjects = {}
+
+local function clearESP(plr)
+	local o = ESPObjects[plr]
+	if o then
+		for _, i in pairs({ o.Highlight, o.Billboard }) do
+			pcall(function() i:Destroy() end)
+		end
+		ESPObjects[plr] = nil
+	end
+end
+
+local function applyESP(plr)
+	if plr == LP or not State.ESP then return end
+	clearESP(plr)
+	local char = plr.Character
+	if not char then return end
+	local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChildWhichIsA("BasePart")
+	if not root then return end
+
+	local hl = new("Highlight", {
+		Name = "TotoESP",
+		FillColor = C.accent,
+		OutlineColor = Color3.new(1, 1, 1),
+		FillTransparency = 0.6,
+		OutlineTransparency = 0,
+		DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
+		Parent = char,
+	})
+	onTheme(function()
+		if hl and hl.Parent then hl.FillColor = C.accent end
+	end)
+
+	local bb = new("BillboardGui", {
+		Name = "TotoTag",
+		Size = UDim2.fromOffset(150, 34),
+		StudsOffset = Vector3.new(0, 3.4, 0),
+		AlwaysOnTop = true,
+		Adornee = root,
+		Parent = root,
+	})
+	local lbl = new("TextLabel", {
+		Size = UDim2.fromScale(1, 1),
+		BackgroundTransparency = 1,
+		Text = plr.DisplayName,
+		TextColor3 = C.text,
+		TextStrokeColor3 = C.bg,
+		TextStrokeTransparency = 0.3,
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		Parent = bb,
+	})
+	ESPObjects[plr] = { Highlight = hl, Billboard = bb, Label = lbl }
+end
+
+local function setESP(on)
+	State.ESP = on
+	for _, p in ipairs(Players:GetPlayers()) do
+		if on then pcall(applyESP, p) else clearESP(p) end
+	end
+end
+
+local function hookESP(plr)
+	if plr == LP then return end
+	connect(plr.CharacterAdded, function()
+		if State.ESP then
+			task.wait(0.6)
+			pcall(applyESP, plr)
+		end
+	end)
+end
+
+for _, p in ipairs(Players:GetPlayers()) do hookESP(p) end
+connect(Players.PlayerAdded, hookESP)
+connect(Players.PlayerRemoving, function(p) clearESP(p) end)
+
+-- ========== LIGHTING ==========
+local LightBackup = {
+	Brightness = Lighting.Brightness,
+	GlobalShadows = Lighting.GlobalShadows,
+	Ambient = Lighting.Ambient,
+	OutdoorAmbient = Lighting.OutdoorAmbient,
+	FogEnd = Lighting.FogEnd,
+	FogStart = Lighting.FogStart,
+}
+local AtmoBackup = {}
+
+local function setFullbright(on)
+	State.Fullbright = on
+	if not on then
+		Lighting.Brightness = LightBackup.Brightness
+		Lighting.GlobalShadows = LightBackup.GlobalShadows
+		Lighting.Ambient = LightBackup.Ambient
+		Lighting.OutdoorAmbient = LightBackup.OutdoorAmbient
+	end
+end
+
+local function setNoFog(on)
+	State.NoFog = on
+	if on then
+		Lighting.FogEnd = 1e9
+		for _, a in ipairs(Lighting:GetChildren()) do
+			if a:IsA("Atmosphere") then
+				if AtmoBackup[a] == nil then
+					AtmoBackup[a] = { a.Density, a.Haze }
+				end
+				a.Density = 0
+				a.Haze = 0
+			end
+		end
+	else
+		Lighting.FogEnd = LightBackup.FogEnd
+		Lighting.FogStart = LightBackup.FogStart
+		for a, v in pairs(AtmoBackup) do
+			if a.Parent then
+				a.Density = v[1]
+				a.Haze = v[2]
+			end
+		end
+		AtmoBackup = {}
+	end
+end
+
+local function fpsBoost()
+	pcall(function() settings().Rendering.QualityLevel = Enum.QualityLevel.Level01 end)
+	Lighting.GlobalShadows = false
+	LightBackup.GlobalShadows = false
+	for _, v in ipairs(Lighting:GetChildren()) do
+		if v:IsA("PostEffect") then v.Enabled = false end
+	end
+	task.spawn(function()
+		local count = 0
+		for _, v in ipairs(Workspace:GetDescendants()) do
+			if v:IsA("ParticleEmitter") or v:IsA("Trail") or v:IsA("Fire") or v:IsA("Smoke") or v:IsA("Sparkles") then
+				v.Enabled = false
+			elseif v:IsA("BasePart") then
+				v.CastShadow = false
+			end
+			count = count + 1
+			if count % 2000 == 0 then task.wait() end
+		end
+		notify("FPS Boost เรียบร้อย")
+	end)
+end
+
+-- ========== SPECTATE / TELEPORT ==========
+local function unspectate()
+	Spectating = nil
+	local cam, hum = getCam(), getHum()
+	if cam and hum then cam.CameraSubject = hum end
+end
+
+local function spectate(plr)
+	local cam = getCam()
+	local hum = plr.Character and plr.Character:FindFirstChildOfClass("Humanoid")
+	if cam and hum then
+		cam.CameraSubject = hum
+		Spectating = plr
+		notify("กำลังดู " .. plr.DisplayName)
+	end
+end
+
+local function teleportTo(plr)
+	local myRoot = getRoot()
+	local tRoot = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+	if myRoot and tRoot then
+		myRoot.CFrame = tRoot.CFrame + Vector3.new(0, 3, 0)
+		notify("วาร์ปไป " .. plr.DisplayName)
+	end
+end
+
+-- ========== STATS HUD ==========
+local StatsHud = new("Frame", {
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -12, 0, 12),
+	Size = UDim2.fromOffset(0, 0),
+	AutomaticSize = Enum.AutomaticSize.XY,
+	BackgroundColor3 = C.panel,
+	BackgroundTransparency = 0.2,
+	Visible = false,
+	ZIndex = 200, Parent = gui,
+})
+corner(StatsHud, 10)
+local statsStroke = stroke(StatsHud, C.accent, 1.2)
+onTheme(function() statsStroke.Color = C.accent end)
+new("UIPadding", {
+	PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+	PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+	Parent = StatsHud,
+})
+local StatsLbl = new("TextLabel", {
+	Size = UDim2.fromOffset(0, 0),
+	AutomaticSize = Enum.AutomaticSize.XY,
+	BackgroundTransparency = 1,
+	Text = "FPS --",
+	TextColor3 = C.text,
+	Font = Enum.Font.Code,
+	TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = StatsHud,
+})
+
+-- ========== FLY MOBILE PAD (▲▼) ==========
+FlyPad = new("Frame", {
+	Name = "FlyControls",
+	Size = UDim2.fromOffset(70, 150),
+	Position = UDim2.new(1, -90, 0.5, -75),
+	BackgroundTransparency = 1,
+	Visible = false,
+	ZIndex = 150, Parent = gui,
+})
+
+local function flyPadBtn(text, y, setter, color)
+	local b = new("TextButton", {
+		Size = UDim2.new(1, 0, 0, 70),
+		Position = UDim2.fromOffset(0, y),
+		BackgroundColor3 = color or C.accent,
+		BackgroundTransparency = 0.25,
+		Text = text, TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.GothamBold, TextSize = 30,
+		Active = true, ZIndex = 151, Parent = FlyPad,
+	})
+	corner(b, 12)
+	local s = stroke(b, color or C.accent, 2)
+	onTheme(function()
+		b.BackgroundColor3 = color or C.accent
+		s.Color = color or C.accent
+	end)
+	b.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			setter(true)
+			b.BackgroundTransparency = 0.05
+		end
+	end)
+	b.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			setter(false)
+			b.BackgroundTransparency = 0.25
+		end
+	end)
+	return b
+end
+flyPadBtn("▲", 0, function(v) flyUpHeld = v end)
+flyPadBtn("▼", 80, function(v) flyDownHeld = v end, C.gray)
+
+-- ========== TAB 1: Main ==========
+local mainPage = scrollPage("Main")
+
+sectionTitle(mainPage, "ความเร็ว")
+local speedToggle = toggle(mainPage, "Speed Hack", false, function(v)
+	State.Speed = v
+	local h = getHum()
+	if h then
+		if v then Original.WalkSpeed = h.WalkSpeed else h.WalkSpeed = Original.WalkSpeed end
+	end
+end)
+slider(mainPage, "ความเร็วเดิน", 16, 300, 50, 1, "%d", function(v) State.SpeedValue = v end)
+
+sectionTitle(mainPage, "กระโดด")
+local jumpToggle = toggle(mainPage, "Jump Power", false, function(v)
+	State.Jump = v
+	local h = getHum()
+	if h then
+		if v then
+			Original.UseJumpPower = h.UseJumpPower
+			Original.JumpPower = h.JumpPower
+			Original.JumpHeight = h.JumpHeight
+		else
+			h.UseJumpPower = Original.UseJumpPower
+			h.JumpPower = Original.JumpPower
+			h.JumpHeight = Original.JumpHeight
+		end
+	end
+end)
+slider(mainPage, "กระโดด", 50, 500, 100, 5, "%d", function(v) State.JumpValue = v end)
+toggle(mainPage, "กระโดดไม่จำกัด (InfJump)", false, function(v) State.InfJump = v end)
+
+sectionTitle(mainPage, "แรงโน้มถ่วง")
+local gravToggle = toggle(mainPage, "Gravity Control", false, function(v)
+	State.Gravity = v
+	if not v then Workspace.Gravity = Original.Gravity end
+end)
+local gravSlider = slider(mainPage, "แรงโน้มถ่วง", 0, 400, 196, 1, "%d", function(v) State.GravityValue = v end)
+
+local gravRow = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = mainPage,
+})
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder, Parent = gravRow,
+})
+local function gravSetPreset(val, on)
+	State.GravityValue = val
+	gravSlider.set(val, false)
+	State.Gravity = on
+	gravToggle.set(on, false)
+	Workspace.Gravity = on and val or Original.Gravity
+end
+local function gravPresetBtn(text, cb)
+	return button(gravRow, text, 12, C.panel, cb, { Size = UDim2.new(0.25, -4, 1, 0) })
+end
+gravPresetBtn("Moon", function() gravSetPreset(40, true) end)
+gravPresetBtn("Normal", function() gravSetPreset(math.floor(Original.Gravity + 0.5), false) end)
+gravPresetBtn("Zero", function() gravSetPreset(0, true) end)
+gravPresetBtn("Heavy", function() gravSetPreset(400, true) end)
+
+-- ========== TAB 2: Fly ==========
+local flyPage = scrollPage("Fly")
+
+sectionTitle(flyPage, "บิน (Fly)")
+flyToggle = toggle(flyPage, "Fly", false, function(v)
+	State.Fly = v
+	if v then startFly() else stopFly() end
+	if FlyPad then FlyPad.Visible = v and UIS.TouchEnabled end
+	notify(v and "Fly: เปิด (WASD + Space/Ctrl)" or "Fly: ปิด")
+end, "บิน")
+
+slider(flyPage, "ความเร็วบิน", 10, 300, 70, 1, "%d", function(v) State.FlySpeed = v end)
+
+label(flyPage, "💡 กดค้าง 0.5 วิ -> ปุ่มลอย [ บิน | ✥ ]\n✥ = ลาก / แตะ = ล็อค", 11, {
+	Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim,
+})
+
+sectionTitle(flyPage, "ตัวเลือก")
+noclipToggle = toggle(flyPage, "Noclip (ทะลุกำแพง)", false, function(v)
+	State.Noclip = v
+	if not v then restoreNoclip() end
+end, "ทะลุกำแพง")
+
+toggle(flyPage, "Click Teleport (Ctrl + Click)", false, function(v) State.ClickTP = v end)
+
+button(flyPage, "Ghost Mode (Fly + Noclip)", 13, C.accent, function()
+	local on = not (flyToggle.value and noclipToggle.value)
+	flyToggle.set(on, true)
+	noclipToggle.set(on, true)
+end, { Size = UDim2.new(1, 0, 0, 34) })
+
+label(flyPage,
+	"🎮 ปุ่มควบคุม:\n• PC: W/A/S/D = บิน, Space/E = ขึ้น, Ctrl/Q = ลง\n• มือถือ: joystick + ▲▼\n• F = toggle Fly   N = toggle Noclip",
+	12, { Size = UDim2.new(1, 0, 0, 80), TextColor3 = C.dim })
+	-- ========== Player List Helpers ==========
+local function clearList(list)
+	for _, c in ipairs(list:GetChildren()) do
+		if c:IsA("Frame") then c:Destroy() end
+	end
+end
+
+local function addRow(list, text, buttons)
+	buttons = buttons or {}
+	local n = #buttons
+	local row = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 36),
+		BackgroundColor3 = C.panel, Parent = list,
+	})
+	corner(row, 8)
+	new("TextLabel", {
+		Size = UDim2.new(1, -(10 + n * 52 + 8), 1, 0),
+		Position = UDim2.fromOffset(10, 0),
+		BackgroundTransparency = 1,
+		Text = text,
+		TextColor3 = C.text,
+		Font = Enum.Font.GothamMedium,
+		TextSize = 12,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+		Parent = row,
+	})
+	for i, b in ipairs(buttons) do
+		local btn = new("TextButton", {
+			Size = UDim2.fromOffset(46, 24),
+			Position = UDim2.new(1, -(6 + (n - i + 1) * 46 + (n - i) * 6), 0.5, -12),
+			BackgroundColor3 = C.bg,
+			AutoButtonColor = false,
+			Text = b[1],
+			TextColor3 = C.accent2,
+			Font = Enum.Font.GothamBold,
+			TextSize = 11,
+			Parent = row,
+		})
+		corner(btn, 6)
+		onTheme(function() btn.TextColor3 = C.accent2 end)
+		btn.MouseButton1Click:Connect(function()
+			local ok, err = pcall(b[2])
+			if not ok then warn("[Toto Row] " .. tostring(err)) end
+		end)
+	end
+	return row
+end
+
+local function playerList(parent)
+	local f = new("Frame", {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 1, Parent = parent,
+	})
+	new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder, Parent = f })
+	return f
+end
+
+-- ========== TAB 3: Visuals ==========
+local visualsPage = scrollPage("Visuals")
+
+sectionTitle(visualsPage, "แสง (Lighting)")
+toggle(visualsPage, "Fullbright", false, setFullbright)
+toggle(visualsPage, "No Fog", false, setNoFog)
+slider(visualsPage, "เวลา (Time of Day)", 0, 24, math.floor(Lighting.ClockTime * 2 + 0.5) / 2, 0.5, "%.1f", function(v)
+	Lighting.ClockTime = v
+end)
+
+sectionTitle(visualsPage, "กล้อง (Camera)")
+toggle(visualsPage, "Custom FOV", false, function(v)
+	State.FOV = v
+	local cam = getCam()
+	if not v and cam then cam.FieldOfView = Original.FOV end
+end)
+slider(visualsPage, "Field of View", 30, 120, 90, 1, "%d", function(v) State.FOVValue = v end)
+slider(visualsPage, "Max Zoom Distance", 20, 2000, math.clamp(LP.CameraMaxZoomDistance, 20, 2000), 10, "%d", function(v)
+	LP.CameraMaxZoomDistance = v
+end)
+
+sectionTitle(visualsPage, "Overlay")
+toggle(visualsPage, "ESP ผู้เล่น", false, setESP)
+toggle(visualsPage, "Stats HUD (FPS / Ping / XYZ)", false, function(v)
+	State.Stats = v
+	StatsHud.Visible = v
+end)
+button(visualsPage, "FPS Boost (ลด effect)", 13, C.gray, fpsBoost, { Size = UDim2.new(1, 0, 0, 32) })
+
+-- ========== TAB 4: Players ==========
+local playersPage = scrollPage("Players")
+
+sectionTitle(playersPage, "ผู้เล่นออนไลน์")
+local plrList = playerList(playersPage)
+
+local function refreshPlayers()
+	clearList(plrList)
+	local count = 0
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= LP then
+			count = count + 1
+			addRow(plrList, plr.DisplayName .. " (@" .. plr.Name .. ")", {
+				{ "TP", function() teleportTo(plr) end },
+				{ "ดู", function() spectate(plr) end },
+			})
+		end
+	end
+	if count == 0 then
+		addRow(plrList, "ไม่มีผู้เล่นคนอื่นในเซิร์ฟเวอร์")
+	end
+end
+
+local refreshRow = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = playersPage,
+})
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder, Parent = refreshRow,
+})
+button(refreshRow, "รีเฟรช", 13, C.accent, refreshPlayers, { Size = UDim2.new(0.5, -3, 1, 0) })
+button(refreshRow, "หยุดดู", 13, C.gray, function()
+	unspectate()
+	notify("กลับมาที่ตัวเรา")
+end, { Size = UDim2.new(0.5, -3, 1, 0) })
+
+refreshPlayers()
+connect(Players.PlayerAdded, function() task.wait(0.5) refreshPlayers() end)
+connect(Players.PlayerRemoving, function(p)
+	if Spectating == p then unspectate() end
+	task.delay(0.3, refreshPlayers)
+end)
+
+-- ========== TAB 5: Utility ==========
+local utilityPage = scrollPage("Utility")
+
+sectionTitle(utilityPage, "Waypoints (SavedPoint)")
+local waypoints = {}
+local wpList = playerList(utilityPage)
+
+local refreshWaypoints
+refreshWaypoints = function()
+	clearList(wpList)
+	if #waypoints == 0 then
+		addRow(wpList, "ยังไม่มี waypoint ที่บันทึก")
+		return
+	end
+	for i, cf in ipairs(waypoints) do
+		addRow(wpList, "Waypoint #" .. i, {
+			{ "TP", function()
+				local r = getRoot()
+				if r then r.CFrame = cf end
+			end },
+			{ "ลบ", function()
+				table.remove(waypoints, i)
+				refreshWaypoints()
+			end },
+		})
+	end
+end
+
+button(utilityPage, "บันทึกตำแหน่งปัจจุบัน", 13, C.accent, function()
+	local r = getRoot()
+	if r then
+		table.insert(waypoints, r.CFrame)
+		refreshWaypoints()
+		notify("บันทึก Waypoint #" .. #waypoints)
+	end
+end, { Size = UDim2.new(1, 0, 0, 32) })
+refreshWaypoints()
+
+sectionTitle(utilityPage, "พิกัด (Coordinates)")
+local coordRow = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = utilityPage,
+})
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder, Parent = coordRow,
+})
+local coordBox = new("TextBox", {
+	Size = UDim2.new(0.65, -3, 1, 0),
+	BackgroundColor3 = C.panel, BorderSizePixel = 0,
+	PlaceholderText = "x, y, z", PlaceholderColor3 = C.dim,
+	Text = "", TextColor3 = C.text,
+	Font = Enum.Font.Gotham, TextSize = 12,
+	ClearTextOnFocus = false, TextXAlignment = Enum.TextXAlignment.Left,
+	Parent = coordRow,
+})
+corner(coordBox, 8)
+new("UIPadding", { PaddingLeft = UDim.new(0, 8), Parent = coordBox })
+reg(coordBox)
+
+button(coordRow, "ไป", 13, C.accent, function()
+	local txt = coordBox.Text
+	local x, y, z = txt:match("(-?[%d%.]+)[,%s]+(-?[%d%.]+)[,%s]+(-?[%d%.]+)")
+	local r = getRoot()
+	if x and r then
+		r.CFrame = CFrame.new(tonumber(x), tonumber(y), tonumber(z))
+		notify(string.format("วาร์ปไป %s, %s, %s", x, y, z))
+	else
+		notify("รูปแบบ: 0, 50, 0")
+	end
+end, { Size = UDim2.new(0.35, -3, 1, 0) })
+
+button(utilityPage, "คัดลอกตำแหน่งปัจจุบัน", 13, C.panel, function()
+	local r = getRoot()
+	if not r then return end
+	local p = r.Position
+	local s = string.format("%.1f, %.1f, %.1f", p.X, p.Y, p.Z)
+	if setclipboard then
+		setclipboard(s)
+		notify("คัดลอก: " .. s)
+	else
+		notify("ตำแหน่ง: " .. s)
+	end
+end, { Size = UDim2.new(1, 0, 0, 30) })
+
+sectionTitle(utilityPage, "อื่นๆ")
+toggle(utilityPage, "Anti-AFK", true, function(v) State.AntiAFK = v end)
+
+button(utilityPage, "เกิดใหม่ที่ตำแหน่งเดิม", 13, C.panel, function()
+	local r, h = getRoot(), getHum()
+	if not (r and h) then return end
+	local cf = r.CFrame
+	local conn
+	conn = LP.CharacterAdded:Connect(function(c)
+		conn:Disconnect()
+		local nr = c:WaitForChild("HumanoidRootPart", 5)
+		if nr then
+			task.wait(0.15)
+			nr.CFrame = cf
+		end
+	end)
+	h.Health = 0
+end, { Size = UDim2.new(1, 0, 0, 30) })
+
+local miscRow = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = utilityPage,
+})
+new("UIListLayout", {
+	FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder, Parent = miscRow,
+})
+button(miscRow, "Reset ตัวละคร", 13, C.panel, function()
+	local h = getHum()
+	if h then h.Health = 0 end
+end, { Size = UDim2.new(0.5, -3, 1, 0) })
+button(miscRow, "Rejoin", 13, Color3.fromRGB(220, 70, 70), function()
+	notify("กำลัง Rejoin...")
+	if #Players:GetPlayers() <= 1 then
+		TeleportService:Teleport(game.PlaceId, LP)
+	else
+		TeleportService:TeleportToPlaceInstance(game.PlaceId, game.JobId, LP)
+	end
+end, { Size = UDim2.new(0.5, -3, 1, 0) })
+-- ========== TAB 6: Settings ==========
+local settingsPage = scrollPage("Settings")
+
+sectionTitle(settingsPage, "สี Accent")
+local accentPresets = {
+	{ "Violet", Color3.fromRGB(150, 90, 255), Color3.fromRGB(214, 128, 255) },
+	{ "Magenta", Color3.fromRGB(200, 70, 230), Color3.fromRGB(255, 110, 200) },
+	{ "Indigo", Color3.fromRGB(100, 90, 255), Color3.fromRGB(150, 170, 255) },
+	{ "Lavender", Color3.fromRGB(176, 146, 255), Color3.fromRGB(232, 206, 255) },
+	{ "Neon", Color3.fromRGB(160, 70, 255), Color3.fromRGB(80, 220, 255) },
+	{ "Orchid", Color3.fromRGB(190, 80, 255), Color3.fromRGB(255, 150, 240) },
+}
+local accentGrid = new("Frame", {
+	Size = UDim2.new(1, 0, 0, 10),
+	BackgroundTransparency = 1, Parent = settingsPage,
+	AutomaticSize = Enum.AutomaticSize.Y,
+})
+new("UIGridLayout", {
+	CellSize = UDim2.new(0.5, -3, 0, 34),
+	CellPadding = UDim2.new(0, 6, 0, 6),
+	SortOrder = Enum.SortOrder.LayoutOrder, Parent = accentGrid,
+})
+for i, p in ipairs(accentPresets) do
+	button(accentGrid, p[1], 12, C.panel, function()
+		setAccent(p[2], p[3])
+		notify("ธีม: " .. p[1])
+	end, { LayoutOrder = i })
+end
+
+sectionTitle(settingsPage, "ขนาด GUI")
+slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
+	uiScale.Scale = v
+end)
+slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
+	fontScale = v / 14
+	applyFont()
+end)
+
+sectionTitle(settingsPage, "ปุ่มลัด")
+label(settingsPage,
+	"RightShift = ซ่อน/แสดงเมนู\nF = เปิด/ปิด Fly\nN = เปิด/ปิด Noclip\nCtrl + Click = Click Teleport\nSpace/E = บินขึ้น   Ctrl/Q = บินลง",
+	12, { Size = UDim2.new(1, 0, 0, 90), TextColor3 = C.dim })
+
+sectionTitle(settingsPage, "จัดการ")
+button(settingsPage, "ลบ GUI (Unload)", 13, Color3.fromRGB(220, 70, 70), function()
+	if Unload then Unload() end
+end, { Size = UDim2.new(1, 0, 0, 32) })
+
+-- ========== LOOPS ==========
+connect(RunService.Heartbeat, function(dt)
+	local hum = getHum()
+	if hum then
+		if State.Speed then hum.WalkSpeed = State.SpeedValue end
+		if State.Jump then
+			hum.UseJumpPower = true
+			hum.JumpPower = State.JumpValue
+		end
+	end
+	if State.Gravity then Workspace.Gravity = State.GravityValue end
+
+	if State.ESP then
+		espTimer = espTimer + dt
+		if espTimer > 0.25 then
+			espTimer = 0
+			local myRoot = getRoot()
+			for plr, o in pairs(ESPObjects) do
+				local r = plr.Character and plr.Character:FindFirstChild("HumanoidRootPart")
+				if o.Label and r and myRoot then
+					local d = math.floor((r.Position - myRoot.Position).Magnitude)
+					o.Label.Text = plr.DisplayName .. "\n[" .. d .. " studs]"
+				end
+			end
+		end
+	end
+end)
+
+local frames, accum, fps = 0, 0, 60
+local hudTimer = 0
+connect(RunService.RenderStepped, function(dt)
+	pcall(updateFly)
+
+	local cam = getCam()
+	if State.FOV and cam then cam.FieldOfView = State.FOVValue end
+	if State.Fullbright then
+		Lighting.Brightness = 2
+		Lighting.GlobalShadows = false
+		Lighting.Ambient = Color3.fromRGB(200, 200, 200)
+		Lighting.OutdoorAmbient = Color3.fromRGB(200, 200, 200)
+	end
+	if State.NoFog then Lighting.FogEnd = 1e9 end
+
+	frames = frames + 1
+	accum = accum + dt
+	if accum >= 0.5 then
+		fps = math.floor(frames / accum + 0.5)
+		frames, accum = 0, 0
+	end
+	if State.Stats then
+		hudTimer = hudTimer + dt
+		if hudTimer > 0.25 then
+			hudTimer = 0
+			local ping = 0
+			pcall(function()
+				ping = math.floor(StatsService.Network.ServerStatsItem["Data Ping"]:GetValue())
+			end)
+			local r = getRoot()
+			local p = r and r.Position or Vector3.new()
+			StatsLbl.Text = string.format("FPS %d  |  Ping %d ms\nXYZ %d, %d, %d", fps, ping, math.floor(p.X), math.floor(p.Y), math.floor(p.Z))
+		end
+	end
+end)
+
+-- ========== HOTKEYS ==========
+connect(UIS.InputBegan, function(input, gp)
+	if input.KeyCode == Enum.KeyCode.RightShift then
+		win.Visible = not win.Visible
+		return
+	end
+	if gp then return end
+	if UIS:GetFocusedTextBox() then return end
+	if input.KeyCode == Enum.KeyCode.F then
+		if flyToggle then flyToggle.set(not flyToggle.value, true) end
+	elseif input.KeyCode == Enum.KeyCode.N then
+		if noclipToggle then noclipToggle.set(not noclipToggle.value, true) end
+	elseif input.UserInputType == Enum.UserInputType.MouseButton1
+		and State.ClickTP and keyDown(Enum.KeyCode.LeftControl) then
+		local root = getRoot()
+		if root and Mouse.Hit then
+			root.CFrame = CFrame.new(Mouse.Hit.Position + Vector3.new(0, 4, 0))
+		end
+	end
+end)
+
+connect(UIS.TouchTapInWorld, function(pos, processed)
+	if processed or not State.ClickTP then return end
+	local cam, root = getCam(), getRoot()
+	if not (cam and root) then return end
+	local ray = cam:ScreenPointToRay(pos.X, pos.Y)
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { getChar() }
+	local res = Workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+	if res then
+		root.CFrame = CFrame.new(res.Position + Vector3.new(0, 4, 0))
+	end
+end)
+
+connect(UIS.JumpRequest, function()
+	if State.InfJump then
+		local h = getHum()
+		if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+	end
+end)
+
+connect(LP.Idled, function()
+	if State.AntiAFK then
+		pcall(function()
+			local vu = game:GetService("VirtualUser")
+			vu:CaptureController()
+			vu:ClickButton2(Vector2.new())
+		end)
+	end
+end)
+
+-- CharacterAdded: clear fly
+connect(LP.CharacterAdded, function()
+	stopFly()
+	if flyToggle then flyToggle.set(false, false) end
+	if FlyPad then FlyPad.Visible = false end
+end)
+
+-- ========== FAB (Logo button) ==========
 local fab = new("ImageButton", {
-	Name = "TotoButton", Position = UDim2.new(0, 20, 0.5, -26), Size = UDim2.fromOffset(52, 52),
-	BackgroundColor3 = C.bg, BorderSizePixel = 0, Image = LOGO,
-	ScaleType = Enum.ScaleType.Fit, AutoButtonColor = false, Active = true, Parent = gui,
+	Name = "TotoButton",
+	Position = UDim2.new(0, 20, 0.5, -26),
+	Size = UDim2.fromOffset(52, 52),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0,
+	Image = LOGO, ScaleType = Enum.ScaleType.Fit,
+	AutoButtonColor = false, Active = true, Parent = gui,
 })
 corner(fab, 10)
-new("UIStroke", { Color = C.accent, Thickness = 2, Parent = fab })
+local fabStroke = stroke(fab, C.accent, 2)
+onTheme(function() fabStroke.Color = C.accent end)
 local fabInfo = makeDraggable(fab, fab, function() return 1 end)
 fab.MouseButton1Click:Connect(function()
 	if fabInfo.moved then return end
 	win.Visible = not win.Visible
 end)
 
-connect(UIS.InputBegan, function(i, gp)
-	if gp then return end
-	if i.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
-end)
-
 -- ========== Cleanup ==========
-local function destroyAll()
-	if flyOn then stopFly() end
-	noclipOn = false
-	noclipToken = noclipToken + 1
-	infJumpOn = false
-	speedActive = false
-	jumpActive = false
-	gravityActive = false
+Unload = function()
+	State.Fly = false
+	stopFly()
+	State.Noclip = false
+	restoreNoclip()
+	setESP(false)
+	setFullbright(false)
+	setNoFog(false)
+	unspectate()
 
-	local hum = getHumanoid()
-	if hum then
-		hum.WalkSpeed = DEFAULT_SPEED
-		if hum.UseJumpPower then hum.JumpPower = DEFAULT_JUMP
-		else hum.JumpHeight = 7.2 end
-		hum.PlatformStand = false
+	State.Speed, State.Jump, State.Gravity, State.FOV = false, false, false, false
+	Workspace.Gravity = Original.Gravity
+	local h = getHum()
+	if h then
+		h.WalkSpeed = Original.WalkSpeed
+		h.UseJumpPower = Original.UseJumpPower
+		h.JumpPower = Original.JumpPower
+		h.JumpHeight = Original.JumpHeight
 	end
-	Workspace.Gravity = DEFAULT_GRAVITY
-
-	local ch = LP.Character
-	if ch then
-		for _, part in ipairs(ch:GetDescendants()) do
-			if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-				pcall(function() part.CanCollide = true end)
-			end
-		end
-	end
+	local cam = getCam()
+	if cam then cam.FieldOfView = Original.FOV end
 
 	for _, c in ipairs(conns) do
 		pcall(function() c:Disconnect() end)
 	end
+	conns = {}
 	for _, pad in pairs(pads) do
 		pcall(function() pad:Destroy() end)
 	end
-	pcall(function() gui:Destroy() end)
+	if FlyPad then pcall(function() FlyPad:Destroy() end) end
+	if StatsHud then pcall(function() StatsHud:Destroy() end) end
+	if gui then pcall(function() gui:Destroy() end) end
+
+	ENV.PurpleVoidUnload = nil
+	_G.TotoMainCleanup = nil
 end
-destroyBtn.MouseButton1Click:Connect(destroyAll)
+_G.TotoMainCleanup = Unload
+ENV.PurpleVoidUnload = Unload
 
 -- ========== Init ==========
 showPage("Main")
