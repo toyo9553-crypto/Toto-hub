@@ -596,6 +596,13 @@ do
 		end
 		dWelcome.Text = "🎉 ยินดีต้อนรับ! ขอให้ใช้สคริปอย่างสนุก"
 		TweenService:Create(dWelcome, TweenInfo.new(0.4), { TextTransparency = 0 }):Play()
+
+		-- ✅ รอ 1 วินาที แล้วปิดเอง
+		task.wait(1)
+		if not closed and fakeDownloadGui and fakeDownloadGui.Parent then
+			closed = true
+			fakeDownloadGui:Destroy()
+		end
 	end)
 end
 -- ========== PAGE 1: Main ==========
