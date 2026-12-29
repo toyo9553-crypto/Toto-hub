@@ -1,6 +1,6 @@
 --[[
     TOTO HUB — Fixed ESP + Auto-On + Blue Box + Pad Scale
-    (+ Fake Download Screen เต็มหน้าจอ / วงกลม=โปรไฟล์ + ชื่อ / ข้อความต้อนรับ / คลิก "มุก" เพื่อปิด)
+    (+ Fake Download Screen เล็ก/ม่วง/ปุ่มเริ่ม/ปิดเองใน 1 วิ)
 ]]
 
 local Players = game:GetService("Players")
@@ -17,6 +17,7 @@ local C = {
 	top = Color3.fromRGB(28, 28, 38),
 	panel = Color3.fromRGB(30, 30, 40),
 	accent = Color3.fromRGB(140, 90, 255),
+	accent2 = Color3.fromRGB(214, 128, 255),
 	green = Color3.fromRGB(46, 204, 113),
 	blue = Color3.fromRGB(30, 130, 255),
 	gray = Color3.fromRGB(95, 95, 105),
@@ -398,7 +399,7 @@ local function getRemote(remoteName)
 	return waitPath(ch, { "CreatureConfigs", "BaseMoveScript", "ClientRemotes", remoteName })
 end
 
--- ========== FAKE DOWNLOAD SCREEN ==========
+-- ========== FAKE DOWNLOAD SCREEN (เล็ก / ม่วง / ปุ่มเริ่ม / ปิดเอง 1 วิ) ==========
 do
 	fakeDownloadGui = new("ScreenGui", {
 		Name = "FakeDownloadGui",
@@ -419,22 +420,22 @@ do
 		Parent = fakeDownloadGui,
 	})
 	new("UIGradient", {
-		Color = ColorSequence.new(Color3.fromRGB(30, 19, 54), Color3.fromRGB(13, 8, 22)),
+		Color = ColorSequence.new(Color3.fromRGB(26, 16, 48), Color3.fromRGB(10, 6, 18)),
 		Rotation = 90,
 		Parent = dWin,
 	})
 
-	label(dWin, "TOTOHUB", 22, {
-		Position = UDim2.fromOffset(24, 20),
-		Size = UDim2.new(0, 220, 0, 32),
+	label(dWin, "TOTOHUB", 18, {
+		Position = UDim2.fromOffset(18, 16),
+		Size = UDim2.new(0, 180, 0, 26),
 		Font = Enum.Font.GothamBlack,
 	})
 
-	local circleSize = 150
+	local circleSize = 105
 	local dAvatar = new("ImageLabel", {
 		Name = "AvatarCircle",
 		Size = UDim2.fromOffset(circleSize, circleSize),
-		Position = UDim2.new(0.5, -circleSize / 2, 0.5, -215),
+		Position = UDim2.new(0.5, -circleSize / 2, 0.5, -160),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
 		Image = "",
@@ -443,52 +444,72 @@ do
 	})
 	pill(dAvatar)
 	local dAvatarStroke = new("UIStroke", {
-		Color = C.accent, Thickness = 3,
+		Color = C.accent, Thickness = 2.5,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		Parent = dAvatar,
 	})
 	thumb(LP.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420, dAvatar)
 
-	local dName = label(dWin, LP.DisplayName, 22, {
-		Position = UDim2.new(0.5, -220, 0.5, -52),
-		Size = UDim2.new(0, 440, 0, 30),
+	label(dWin, LP.DisplayName, 16, {
+		Position = UDim2.new(0.5, -150, 0.5, -48),
+		Size = UDim2.new(0, 300, 0, 24),
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Font = Enum.Font.GothamBold,
 		TextColor3 = C.text,
 		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
 
-	local innerBarW = 280
+	local innerBarW = 200
 	local dInner = new("Frame", {
-		Size = UDim2.fromOffset(innerBarW, 44),
-		Position = UDim2.new(0.5, -innerBarW / 2, 0.5, -14),
+		Size = UDim2.fromOffset(innerBarW, 34),
+		Position = UDim2.new(0.5, -innerBarW / 2, 0.5, -20),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
 		Parent = dWin,
 	})
-	corner(dInner, 12)
-	new("UIStroke", { Color = C.accent, Thickness = 1.5, Transparency = 0.3, Parent = dInner })
-	label(dInner, "ข้อความของฉัน", 16, {
-		Position = UDim2.fromOffset(16, 0),
-		Size = UDim2.new(1, -48, 1, 0),
+	corner(dInner, 10)
+	new("UIStroke", { Color = C.accent, Thickness = 1.4, Transparency = 0.3, Parent = dInner })
+	label(dInner, "ข้อความของฉัน", 13, {
+		Position = UDim2.fromOffset(12, 0),
+		Size = UDim2.new(1, -40, 1, 0),
 	})
-	local dCheck = label(dInner, "✓", 20, {
-		Position = UDim2.new(1, -38, 0.5, -14),
-		Size = UDim2.fromOffset(28, 28),
+	local dCheck = label(dInner, "✓", 16, {
+		Position = UDim2.new(1, -32, 0.5, -12),
+		Size = UDim2.fromOffset(24, 24),
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextColor3 = C.dim,
 		Font = Enum.Font.GothamBold,
 	})
 
+	-- ✅ ปุ่ม "เริ่ม" (ระหว่างข้อความกับหลอด %)
+	local startBtn = new("TextButton", {
+		Name = "StartBtn",
+		Size = UDim2.fromOffset(110, 30),
+		Position = UDim2.new(0.5, -55, 0.5, 20),
+		BackgroundColor3 = C.accent,
+		BorderSizePixel = 0,
+		AutoButtonColor = false,
+		Text = "เริ่ม",
+		TextColor3 = Color3.new(1, 1, 1),
+		Font = Enum.Font.GothamBold,
+		TextSize = 13,
+		Active = true,
+		Parent = dWin,
+	})
+	corner(startBtn, 8)
+	new("UIStroke", { Color = C.accent2, Thickness = 1.4, Transparency = 0.2, Parent = startBtn })
+
+	-- ✅ หลอด % เล็กๆ สีม่วง (ไม่กว้างเต็มจอ)
+	local barW, barH = 210, 26
 	local dBarBg = new("Frame", {
-		Size = UDim2.new(1, -48, 0, 72),
-		Position = UDim2.new(0, 24, 0.5, 70),
+		Size = UDim2.fromOffset(barW, barH),
+		Position = UDim2.new(0.5, -barW / 2, 0.5, 62),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
 		Parent = dWin,
 	})
 	pill(dBarBg)
-	new("UIStroke", { Color = C.accent, Thickness = 1.5, Transparency = 0.35, Parent = dBarBg })
+	new("UIStroke", { Color = C.accent, Thickness = 1.4, Transparency = 0.3, Parent = dBarBg })
 
 	local dBarFill = new("Frame", {
 		Size = UDim2.new(0, 0, 1, 0),
@@ -498,40 +519,40 @@ do
 	})
 	pill(dBarFill)
 	new("UIGradient", {
-		Color = ColorSequence.new(C.accent, Color3.fromRGB(214, 128, 255)),
+		Color = ColorSequence.new(C.accent, C.accent2),
 		Rotation = 0,
 		Parent = dBarFill,
 	})
 
-	local dPct = label(dBarBg, "0%", 26, {
+	local dPct = label(dBarBg, "0%", 14, {
 		Position = UDim2.fromScale(0, 0),
 		Size = UDim2.fromScale(1, 1),
 		TextXAlignment = Enum.TextXAlignment.Center,
-		Font = Enum.Font.GothamBlack,
+		Font = Enum.Font.GothamBold,
 	})
 	dPct.ZIndex = 2
 
-	local dWelcome = label(dWin, "", 18, {
-		Position = UDim2.new(0.5, -240, 0.5, 158),
-		Size = UDim2.new(0, 480, 0, 0),
+	local dWelcome = label(dWin, "", 14, {
+		Position = UDim2.new(0.5, -160, 0.5, 96),
+		Size = UDim2.new(0, 320, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		TextXAlignment = Enum.TextXAlignment.Center,
 		Font = Enum.Font.GothamBold,
-		TextColor3 = C.green,
+		TextColor3 = C.accent2,
 		TextWrapped = true,
 		TextTransparency = 1,
 	})
 
 	local jokeBtn = new("TextButton", {
 		Name = "JokeClose",
-		Size = UDim2.fromOffset(48, 28),
-		Position = UDim2.new(1, -24, 1, -24),
+		Size = UDim2.fromOffset(40, 24),
+		Position = UDim2.new(1, -16, 1, -16),
 		AnchorPoint = Vector2.new(1, 1),
 		BackgroundTransparency = 1,
 		Text = "มุก",
 		TextColor3 = C.dim,
 		Font = Enum.Font.Gotham,
-		TextSize = 12,
+		TextSize = 11,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		AutoButtonColor = false,
 		Active = true,
@@ -540,26 +561,30 @@ do
 	reg(jokeBtn)
 
 	local closed = false
-	jokeBtn.MouseButton1Click:Connect(function()
+	local function closeGui()
 		if closed then return end
 		closed = true
 		if fakeDownloadGui and fakeDownloadGui.Parent then
-			fakeDownloadGui:Destroy()
+			pcall(function() fakeDownloadGui:Destroy() end)
 		end
-	end)
+	end
 
+	jokeBtn.MouseButton1Click:Connect(closeGui)
+	startBtn.MouseButton1Click:Connect(closeGui)
+
+	-- Entrance animation
 	dWin.BackgroundTransparency = 1
-	TweenService:Create(dWin, TweenInfo.new(0.25), { BackgroundTransparency = 0 }):Play()
+	TweenService:Create(dWin, TweenInfo.new(0.2), { BackgroundTransparency = 0 }):Play()
 	dAvatar.Size = UDim2.fromOffset(0, 0)
-	dAvatar.Position = UDim2.new(0.5, 0, 0.5, -215 + circleSize / 2)
-	TweenService:Create(dAvatar, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+	dAvatar.Position = UDim2.new(0.5, 0, 0.5, -160 + circleSize / 2)
+	TweenService:Create(dAvatar, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
 		Size = UDim2.fromOffset(circleSize, circleSize),
-		Position = UDim2.new(0.5, -circleSize / 2, 0.5, -215),
+		Position = UDim2.new(0.5, -circleSize / 2, 0.5, -160),
 	}):Play()
 
 	local stallAt = 0.11
 	local stallTime = 1.2
-	local totalDur = 6.5
+	local totalDur = 6.0
 	local function setPct(p)
 		p = math.clamp(p, 0, 1)
 		dBarFill.Size = UDim2.new(p, 0, 1, 0)
@@ -586,23 +611,17 @@ do
 		end
 		if closed then return end
 		setPct(1)
-		dCheck.TextColor3 = C.green
-		dAvatarStroke.Color = C.green
-		dBarFill.BackgroundColor3 = C.green
-		for _, g in ipairs(dBarFill:GetChildren()) do
-			if g:IsA("UIGradient") then
-				g.Color = ColorSequence.new(C.green, Color3.fromRGB(100, 255, 150))
-			end
-		end
+
+		-- ✅ ไม่เปลี่ยนเป็นสีเขียว / เปลี่ยนข้อความ %
+		dPct.Text = "เริ่ม"
+		dCheck.TextColor3 = C.accent2
+
 		dWelcome.Text = "🎉 ยินดีต้อนรับ! ขอให้ใช้สคริปอย่างสนุก"
-		TweenService:Create(dWelcome, TweenInfo.new(0.4), { TextTransparency = 0 }):Play()
+		TweenService:Create(dWelcome, TweenInfo.new(0.3), { TextTransparency = 0 }):Play()
 
 		-- ✅ รอ 1 วินาที แล้วปิดเอง
 		task.wait(1)
-		if not closed and fakeDownloadGui and fakeDownloadGui.Parent then
-			closed = true
-			fakeDownloadGui:Destroy()
-		end
+		closeGui()
 	end)
 end
 -- ========== PAGE 1: Main ==========
