@@ -1,6 +1,6 @@
 --[[
     TOTO HUB — Fixed ESP + Auto-On + Blue Box + Pad Scale
-    (+ Fake Download Screen เล็ก/ม่วง/ปุ่มเริ่ม/ปิดเองใน 1 วิ)
+    (+ Fake Download Screen เล็ก/ม่วง/100% ก่อนค่อยโชว์ปุ่มเริ่ม/ปิดเอง)
 ]]
 
 local Players = game:GetService("Players")
@@ -399,7 +399,7 @@ local function getRemote(remoteName)
 	return waitPath(ch, { "CreatureConfigs", "BaseMoveScript", "ClientRemotes", remoteName })
 end
 
--- ========== FAKE DOWNLOAD SCREEN (เล็ก / ม่วง / ปุ่มเริ่ม / ปิดเอง 1 วิ) ==========
+-- ========== FAKE DOWNLOAD SCREEN (100% ก่อนค่อยโชว์ปุ่มเริ่ม + ปิดเอง) ==========
 do
 	fakeDownloadGui = new("ScreenGui", {
 		Name = "FakeDownloadGui",
@@ -481,11 +481,11 @@ do
 		Font = Enum.Font.GothamBold,
 	})
 
-	-- ✅ ปุ่ม "เริ่ม" (ระหว่างข้อความกับหลอด %)
+	-- ✅ ปุ่ม "เริ่ม" (ซ่อนไว้ก่อน — โผล่ตอน 100%)
 	local startBtn = new("TextButton", {
 		Name = "StartBtn",
-		Size = UDim2.fromOffset(110, 30),
-		Position = UDim2.new(0.5, -55, 0.5, 20),
+		Size = UDim2.fromOffset(100, 28),
+		Position = UDim2.new(0.5, -50, 0.5, 22),
 		BackgroundColor3 = C.accent,
 		BorderSizePixel = 0,
 		AutoButtonColor = false,
@@ -494,16 +494,17 @@ do
 		Font = Enum.Font.GothamBold,
 		TextSize = 13,
 		Active = true,
+		Visible = false,
 		Parent = dWin,
 	})
 	corner(startBtn, 8)
 	new("UIStroke", { Color = C.accent2, Thickness = 1.4, Transparency = 0.2, Parent = startBtn })
 
-	-- ✅ หลอด % เล็กๆ สีม่วง (ไม่กว้างเต็มจอ)
+	-- ✅ หลอด % เล็กๆ สีม่วง
 	local barW, barH = 210, 26
 	local dBarBg = new("Frame", {
 		Size = UDim2.fromOffset(barW, barH),
-		Position = UDim2.new(0.5, -barW / 2, 0.5, 62),
+		Position = UDim2.new(0.5, -barW / 2, 0.5, 64),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
 		Parent = dWin,
@@ -532,8 +533,9 @@ do
 	})
 	dPct.ZIndex = 2
 
+	-- ✅ ข้อความต้อนรับ (ซ่อนไว้ก่อน — โผล่ตอน 100%)
 	local dWelcome = label(dWin, "", 14, {
-		Position = UDim2.new(0.5, -160, 0.5, 96),
+		Position = UDim2.new(0.5, -160, 0.5, 98),
 		Size = UDim2.new(0, 320, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -572,7 +574,6 @@ do
 	jokeBtn.MouseButton1Click:Connect(closeGui)
 	startBtn.MouseButton1Click:Connect(closeGui)
 
-	-- Entrance animation
 	dWin.BackgroundTransparency = 1
 	TweenService:Create(dWin, TweenInfo.new(0.2), { BackgroundTransparency = 0 }):Play()
 	dAvatar.Size = UDim2.fromOffset(0, 0)
@@ -584,7 +585,7 @@ do
 
 	local stallAt = 0.11
 	local stallTime = 1.2
-	local totalDur = 6.0
+	local totalDur = 5.0
 	local function setPct(p)
 		p = math.clamp(p, 0, 1)
 		dBarFill.Size = UDim2.new(p, 0, 1, 0)
@@ -612,15 +613,19 @@ do
 		if closed then return end
 		setPct(1)
 
-		-- ✅ ไม่เปลี่ยนเป็นสีเขียว / เปลี่ยนข้อความ %
+		-- ✅ ถึง 100% แล้ว รอ 1 วินาที
+		task.wait(1)
+		if closed then return end
+
+		-- ✅ ค่อยโชว์ปุ่มเริ่ม + ข้อความต้อนรับ (ไม่เปลี่ยนเป็นสีเขียว)
 		dPct.Text = "เริ่ม"
 		dCheck.TextColor3 = C.accent2
-
+		startBtn.Visible = true
 		dWelcome.Text = "🎉 ยินดีต้อนรับ! ขอให้ใช้สคริปอย่างสนุก"
 		TweenService:Create(dWelcome, TweenInfo.new(0.3), { TextTransparency = 0 }):Play()
 
-		-- ✅ รอ 1 วินาที แล้วปิดเอง
-		task.wait(1)
+		-- ✅ รอ 1.5 วินาที แล้วปิดเอง
+		task.wait(1.5)
 		closeGui()
 	end)
 end
