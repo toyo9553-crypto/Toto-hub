@@ -1,6 +1,6 @@
 --[[
     TOTO HUB — Fixed ESP + Auto-On + Blue Box + Pad Scale
-    (+ Fake Download Screen ตามภาพ / คลิก "มุก" เพื่อปิด / ลากไม่ได้)
+    (+ Fake Download Screen เต็มหน้าจอ / วงกลม=โปรไฟล์ + ชื่อ / ข้อความต้อนรับ / คลิก "มุก" เพื่อปิด)
 ]]
 
 local Players = game:GetService("Players")
@@ -398,7 +398,7 @@ local function getRemote(remoteName)
 	return waitPath(ch, { "CreatureConfigs", "BaseMoveScript", "ClientRemotes", remoteName })
 end
 
--- ========== FAKE DOWNLOAD SCREEN (ตามภาพ / ลากไม่ได้ / คลิก "มุก" เพื่อปิด) ==========
+-- ========== FAKE DOWNLOAD SCREEN ==========
 do
 	fakeDownloadGui = new("ScreenGui", {
 		Name = "FakeDownloadGui",
@@ -411,74 +411,78 @@ do
 	pcall(function() if syn and syn.protect_gui then syn.protect_gui(fakeDownloadGui) end end)
 
 	local dWin = new("Frame", {
-		Size = UDim2.fromOffset(340, 360),
-		Position = UDim2.fromScale(0.5, 0.5),
-		AnchorPoint = Vector2.new(0.5, 0.5),
+		Name = "FullScreen",
+		Size = UDim2.fromScale(1, 1),
+		Position = UDim2.fromScale(0, 0),
 		BackgroundColor3 = C.bg,
 		BorderSizePixel = 0,
 		Parent = fakeDownloadGui,
 	})
-	corner(dWin, 16)
 	new("UIGradient", {
 		Color = ColorSequence.new(Color3.fromRGB(30, 19, 54), Color3.fromRGB(13, 8, 22)),
 		Rotation = 90,
 		Parent = dWin,
 	})
-	new("UIStroke", { Color = C.accent, Thickness = 1.6, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = dWin })
 
-	label(dWin, "TOTOHUB", 18, {
-		Position = UDim2.fromOffset(14, 12),
-		Size = UDim2.new(1, -24, 0, 26),
+	label(dWin, "TOTOHUB", 22, {
+		Position = UDim2.fromOffset(24, 20),
+		Size = UDim2.new(0, 220, 0, 32),
 		Font = Enum.Font.GothamBlack,
 	})
 
-	local circleSize = 110
-	local dCircle = new("Frame", {
+	local circleSize = 150
+	local dAvatar = new("ImageLabel", {
+		Name = "AvatarCircle",
 		Size = UDim2.fromOffset(circleSize, circleSize),
-		Position = UDim2.new(0.5, -circleSize / 2, 0, 56),
+		Position = UDim2.new(0.5, -circleSize / 2, 0.5, -215),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
+		Image = "",
+		ScaleType = Enum.ScaleType.Crop,
 		Parent = dWin,
 	})
-	pill(dCircle)
-	local dCircleStroke = new("UIStroke", {
-		Color = C.accent, Thickness = 2.5,
+	pill(dAvatar)
+	local dAvatarStroke = new("UIStroke", {
+		Color = C.accent, Thickness = 3,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
-		Parent = dCircle,
+		Parent = dAvatar,
 	})
-	label(dCircle, "ดาวน์โหลด", 16, {
-		Position = UDim2.fromScale(0, 0),
-		Size = UDim2.fromScale(1, 1),
+	thumb(LP.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420, dAvatar)
+
+	local dName = label(dWin, LP.DisplayName, 22, {
+		Position = UDim2.new(0.5, -220, 0.5, -52),
+		Size = UDim2.new(0, 440, 0, 30),
 		TextXAlignment = Enum.TextXAlignment.Center,
-		TextWrapped = true,
 		Font = Enum.Font.GothamBold,
+		TextColor3 = C.text,
+		TextTruncate = Enum.TextTruncate.AtEnd,
 	})
 
-	local innerBarW = 230
+	local innerBarW = 280
 	local dInner = new("Frame", {
-		Size = UDim2.fromOffset(innerBarW, 38),
-		Position = UDim2.new(0.5, -innerBarW / 2, 0, 186),
+		Size = UDim2.fromOffset(innerBarW, 44),
+		Position = UDim2.new(0.5, -innerBarW / 2, 0.5, -14),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
 		Parent = dWin,
 	})
-	corner(dInner, 10)
+	corner(dInner, 12)
 	new("UIStroke", { Color = C.accent, Thickness = 1.5, Transparency = 0.3, Parent = dInner })
-	label(dInner, "ข้อความของฉัน", 14, {
-		Position = UDim2.fromOffset(12, 0),
-		Size = UDim2.new(1, -40, 1, 0),
+	label(dInner, "ข้อความของฉัน", 16, {
+		Position = UDim2.fromOffset(16, 0),
+		Size = UDim2.new(1, -48, 1, 0),
 	})
-	local dCheck = label(dInner, "✓", 18, {
-		Position = UDim2.new(1, -32, 0.5, -12),
-		Size = UDim2.fromOffset(24, 24),
+	local dCheck = label(dInner, "✓", 20, {
+		Position = UDim2.new(1, -38, 0.5, -14),
+		Size = UDim2.fromOffset(28, 28),
 		TextXAlignment = Enum.TextXAlignment.Center,
 		TextColor3 = C.dim,
 		Font = Enum.Font.GothamBold,
 	})
 
 	local dBarBg = new("Frame", {
-		Size = UDim2.new(1, -40, 0, 58),
-		Position = UDim2.new(0, 20, 0, 246),
+		Size = UDim2.new(1, -48, 0, 72),
+		Position = UDim2.new(0, 24, 0.5, 70),
 		BackgroundColor3 = C.panel,
 		BorderSizePixel = 0,
 		Parent = dWin,
@@ -499,7 +503,7 @@ do
 		Parent = dBarFill,
 	})
 
-	local dPct = label(dBarBg, "0%", 20, {
+	local dPct = label(dBarBg, "0%", 26, {
 		Position = UDim2.fromScale(0, 0),
 		Size = UDim2.fromScale(1, 1),
 		TextXAlignment = Enum.TextXAlignment.Center,
@@ -507,15 +511,27 @@ do
 	})
 	dPct.ZIndex = 2
 
+	local dWelcome = label(dWin, "", 18, {
+		Position = UDim2.new(0.5, -240, 0.5, 158),
+		Size = UDim2.new(0, 480, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		Font = Enum.Font.GothamBold,
+		TextColor3 = C.green,
+		TextWrapped = true,
+		TextTransparency = 1,
+	})
+
 	local jokeBtn = new("TextButton", {
 		Name = "JokeClose",
-		Size = UDim2.fromOffset(36, 22),
-		Position = UDim2.new(1, -44, 1, -28),
+		Size = UDim2.fromOffset(48, 28),
+		Position = UDim2.new(1, -24, 1, -24),
+		AnchorPoint = Vector2.new(1, 1),
 		BackgroundTransparency = 1,
 		Text = "มุก",
 		TextColor3 = C.dim,
 		Font = Enum.Font.Gotham,
-		TextSize = 11,
+		TextSize = 12,
 		TextXAlignment = Enum.TextXAlignment.Right,
 		AutoButtonColor = false,
 		Active = true,
@@ -532,9 +548,13 @@ do
 		end
 	end)
 
-	dWin.Size = UDim2.fromOffset(340, 0)
-	TweenService:Create(dWin, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
-		Size = UDim2.fromOffset(340, 360),
+	dWin.BackgroundTransparency = 1
+	TweenService:Create(dWin, TweenInfo.new(0.25), { BackgroundTransparency = 0 }):Play()
+	dAvatar.Size = UDim2.fromOffset(0, 0)
+	dAvatar.Position = UDim2.new(0.5, 0, 0.5, -215 + circleSize / 2)
+	TweenService:Create(dAvatar, TweenInfo.new(0.35, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = UDim2.fromOffset(circleSize, circleSize),
+		Position = UDim2.new(0.5, -circleSize / 2, 0.5, -215),
 	}):Play()
 
 	local stallAt = 0.11
@@ -567,13 +587,15 @@ do
 		if closed then return end
 		setPct(1)
 		dCheck.TextColor3 = C.green
-		dCircleStroke.Color = C.green
+		dAvatarStroke.Color = C.green
 		dBarFill.BackgroundColor3 = C.green
 		for _, g in ipairs(dBarFill:GetChildren()) do
 			if g:IsA("UIGradient") then
 				g.Color = ColorSequence.new(C.green, Color3.fromRGB(100, 255, 150))
 			end
 		end
+		dWelcome.Text = "🎉 ยินดีต้อนรับ! ขอให้ใช้สคริปอย่างสนุก"
+		TweenService:Create(dWelcome, TweenInfo.new(0.4), { TextTransparency = 0 }):Play()
 	end)
 end
 -- ========== PAGE 1: Main ==========
