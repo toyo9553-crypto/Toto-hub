@@ -1,6 +1,8 @@
 --[[
     TOTO HUB — Fixed ESP + Auto-On + Blue Box + Pad Scale
-    (+ Fake Download Screen เล็ก/ม่วง/100% ก่อนค่อยโชว์ปุ่มเริ่ม/ปิดเอง)
+    - Auto-Save/Load config (จำค่าที่เปิดไว้)
+    - Walk Speed + Run Speed (Shift) + Reset
+    - Fake Download Screen: 100% แล้วโชว์ "เริ่ม" + ข้อความต้อนรับ (ไม่ปิดเอง)
 ]]
 
 local Players = game:GetService("Players")
@@ -8,6 +10,7 @@ local RunService = game:GetService("RunService")
 local UIS = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
 local LP = Players.LocalPlayer
 local playerGuiRef = LP:WaitForChild("PlayerGui")
 
@@ -31,8 +34,12 @@ local AUTO_GAP = 0.6
 local SNIFF_INTERVAL = 1
 local DRINK_INTERVAL = 1
 local EAT_INTERVAL = 1
-local MIN_SPEED = 1
-local MAX_SPEED = 300
+local MIN_WALK_SPEED = 8
+local MAX_WALK_SPEED = 300
+local DEFAULT_WALK_SPEED = 16
+local MIN_RUN_SPEED = 16
+local MAX_RUN_SPEED = 500
+local DEFAULT_RUN_SPEED = 32
 local MIN_GRAVITY = 0
 local MAX_GRAVITY = 2000
 local DEFAULT_GRAVITY = Workspace.Gravity
@@ -186,6 +193,7 @@ end
 local lastAction = 0
 local autoBite = false
 local biteToken = 0
+local autoSniffCtrl, autoDrinkCtrl, autoEatCtrl
 local espPlayersOn = true
 local espHealthOn = true
 local espBoxOn = true
@@ -196,7 +204,8 @@ local espPlayerConns = {}
 local foodCandidates = {}
 local foodMarkers = {}
 local foodToken = 0
-local speedValue = 16
+local walkSpeedValue = DEFAULT_WALK_SPEED
+local runSpeedValue = DEFAULT_RUN_SPEED
 local speedActive = false
 local jumpValue = 50
 local jumpActive = false
@@ -217,7 +226,6 @@ local followConn = nil
 local orbitSpeed = 60
 local orbitAngle = 0
 local padScale = 1
-local fakeDownloadGui = nil
 
 local followBox
 local refreshCard
@@ -225,6 +233,65 @@ local refreshEntries
 local stopFollow
 local stopFriendFollow
 local stopSpectate
+local espPlayersBtn, espBoxBtn, espHealthBtn, espFoodBtn
+local autoBiteBtn, noclipBtn
+local sSpeedWalk, sSpeedRun, sJump, sGravity
+local sGuiScale, sFontScale, sPadScale
+local setAutoBite, setEspFoodFn, setNoclipFn
+
+-- ========== CONFIG PERSISTENCE ==========
+local CONFIG_FILE = "TotoHub_Dino_Config.json"
+
+local function saveConfig()
+	local data = {
+		espPlayersOn = espPlayersOn,
+		espBoxOn = espBoxOn,
+		espHealthOn = espHealthOn,
+		espFoodOn = espFoodOn,
+		autoBite = autoBite,
+		autoSniff = autoSniffCtrl and autoSniffCtrl.job.active or false,
+		autoDrink = autoDrinkCtrl and autoDrinkCtrl.job.active or false,
+		autoEat = autoEatCtrl and autoEatCtrl.job.active or false,
+		speedActive = speedActive,
+		walkSpeedValue = walkSpeedValue,
+		runSpeedValue = runSpeedValue,
+		jumpActive = jumpActive,
+		jumpValue = jumpValue,
+		gravityActive = gravityActive,
+		gravityValue = gravityValue,
+		noclipOn = noclipOn,
+		padScale = padScale,
+	}
+	local ok, json = pcall(function() return HttpService:JSONEncode(data) end)
+	if ok and json and writefile then
+		pcall(writefile, CONFIG_FILE, json)
+	end
+	pcall(function()
+		if getgenv then getgenv().TotoDinoConfig = data end
+	end)
+end
+
+local function loadConfig()
+	if isfile and readfile and isfile(CONFIG_FILE) then
+		local ok, res = pcall(function()
+			return HttpService:JSONDecode(readfile(CONFIG_FILE))
+		end)
+		if ok and type(res) == "table" then return res end
+	end
+	local g = getgenv and getgenv().TotoDinoConfig
+	if type(g) == "table" then return g end
+	return {}
+end
+
+local saveDebounce = false
+local function requestSave()
+	if saveDebounce then return end
+	saveDebounce = true
+	task.delay(0.5, function()
+		saveDebounce = false
+		pcall(saveConfig)
+	end)
+end
 
 -- ========== WINDOW ==========
 local gui = new("ScreenGui", {
@@ -333,6 +400,7 @@ local function slider(parent, name, min, max, def, step, fmt, cb)
 		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
 			dragging = false
 			if parent:IsA("ScrollingFrame") then parent.ScrollingEnabled = true end
+			requestSave()
 		end
 	end)
 	api.set(def, false)
@@ -399,9 +467,9 @@ local function getRemote(remoteName)
 	return waitPath(ch, { "CreatureConfigs", "BaseMoveScript", "ClientRemotes", remoteName })
 end
 
--- ========== FAKE DOWNLOAD SCREEN (100% ก่อนค่อยโชว์ปุ่มเริ่ม + ปิดเอง) ==========
+-- ========== FAKE DOWNLOAD SCREEN (100% → โชว์ "เริ่ม" + ข้อความต้อนรับ / ไม่ปิดเอง) ==========
 do
-	fakeDownloadGui = new("ScreenGui", {
+	local fGui = new("ScreenGui", {
 		Name = "FakeDownloadGui",
 		ResetOnSpawn = false,
 		IgnoreGuiInset = true,
@@ -409,7 +477,7 @@ do
 		ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 		Parent = guiParent,
 	})
-	pcall(function() if syn and syn.protect_gui then syn.protect_gui(fakeDownloadGui) end end)
+	pcall(function() if syn and syn.protect_gui then syn.protect_gui(fGui) end end)
 
 	local dWin = new("Frame", {
 		Name = "FullScreen",
@@ -417,7 +485,7 @@ do
 		Position = UDim2.fromScale(0, 0),
 		BackgroundColor3 = C.bg,
 		BorderSizePixel = 0,
-		Parent = fakeDownloadGui,
+		Parent = fGui,
 	})
 	new("UIGradient", {
 		Color = ColorSequence.new(Color3.fromRGB(26, 16, 48), Color3.fromRGB(10, 6, 18)),
@@ -433,7 +501,6 @@ do
 
 	local circleSize = 105
 	local dAvatar = new("ImageLabel", {
-		Name = "AvatarCircle",
 		Size = UDim2.fromOffset(circleSize, circleSize),
 		Position = UDim2.new(0.5, -circleSize / 2, 0.5, -160),
 		BackgroundColor3 = C.panel,
@@ -443,7 +510,7 @@ do
 		Parent = dWin,
 	})
 	pill(dAvatar)
-	local dAvatarStroke = new("UIStroke", {
+	new("UIStroke", {
 		Color = C.accent, Thickness = 2.5,
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
 		Parent = dAvatar,
@@ -481,7 +548,7 @@ do
 		Font = Enum.Font.GothamBold,
 	})
 
-	-- ✅ ปุ่ม "เริ่ม" (ซ่อนไว้ก่อน — โผล่ตอน 100%)
+	-- ปุ่ม "เริ่ม" (ซ่อนไว้ก่อน — โชว์ตอน 100%)
 	local startBtn = new("TextButton", {
 		Name = "StartBtn",
 		Size = UDim2.fromOffset(100, 28),
@@ -500,7 +567,7 @@ do
 	corner(startBtn, 8)
 	new("UIStroke", { Color = C.accent2, Thickness = 1.4, Transparency = 0.2, Parent = startBtn })
 
-	-- ✅ หลอด % เล็กๆ สีม่วง
+	-- หลอด % เล็กๆ สีม่วง
 	local barW, barH = 210, 26
 	local dBarBg = new("Frame", {
 		Size = UDim2.fromOffset(barW, barH),
@@ -533,7 +600,7 @@ do
 	})
 	dPct.ZIndex = 2
 
-	-- ✅ ข้อความต้อนรับ (ซ่อนไว้ก่อน — โผล่ตอน 100%)
+	-- ข้อความต้อนรับ (ซ่อนไว้ก่อน — โชว์ตอน 100%)
 	local dWelcome = label(dWin, "", 14, {
 		Position = UDim2.new(0.5, -160, 0.5, 98),
 		Size = UDim2.new(0, 320, 0, 0),
@@ -546,7 +613,6 @@ do
 	})
 
 	local jokeBtn = new("TextButton", {
-		Name = "JokeClose",
 		Size = UDim2.fromOffset(40, 24),
 		Position = UDim2.new(1, -16, 1, -16),
 		AnchorPoint = Vector2.new(1, 1),
@@ -566,8 +632,8 @@ do
 	local function closeGui()
 		if closed then return end
 		closed = true
-		if fakeDownloadGui and fakeDownloadGui.Parent then
-			pcall(function() fakeDownloadGui:Destroy() end)
+		if fGui and fGui.Parent then
+			pcall(function() fGui:Destroy() end)
 		end
 	end
 
@@ -613,20 +679,11 @@ do
 		if closed then return end
 		setPct(1)
 
-		-- ✅ ถึง 100% แล้ว รอ 1 วินาที
-		task.wait(1)
-		if closed then return end
-
-		-- ✅ ค่อยโชว์ปุ่มเริ่ม + ข้อความต้อนรับ (ไม่เปลี่ยนเป็นสีเขียว)
-		dPct.Text = "เริ่ม"
+		-- ✅ ถึง 100% → โชว์ปุ่ม "เริ่ม" + ข้อความต้อนรับ (ค้างไว้ ไม่ปิดเอง)
 		dCheck.TextColor3 = C.accent2
 		startBtn.Visible = true
 		dWelcome.Text = "🎉 ยินดีต้อนรับ! ขอให้ใช้สคริปอย่างสนุก"
 		TweenService:Create(dWelcome, TweenInfo.new(0.3), { TextTransparency = 0 }):Play()
-
-		-- ✅ รอ 1.5 วินาที แล้วปิดเอง
-		task.wait(1.5)
-		closeGui()
 	end)
 end
 -- ========== PAGE 1: Main ==========
@@ -833,36 +890,45 @@ local function makeAutoToggle(text, interval, fire)
 	local job = { active = false, last = 0, interval = interval, fire = fire }
 	table.insert(autoJobs, job)
 	local btn = button(mainPage, text .. ": ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-	btn.MouseButton1Click:Connect(function()
-		job.active = not job.active
-		job.last = 0
+	local function updateVisual()
 		btn.Text = text .. (job.active and ": เปิด" or ": ปิด")
 		btn.BackgroundColor3 = job.active and C.accent or C.panel
+	end
+	local ctrl = { job = job, btn = btn, updateVisual = updateVisual }
+	function ctrl.set(on, silent)
+		job.active = on and true or false
+		job.last = 0
+		updateVisual()
 		if job.active then
-			notify(text .. ": เปิด")
+			if not silent then notify(text .. ": เปิด") end
 			ensureAutoLoop()
 		else
-			notify(text .. ": ปิดแล้ว")
+			if not silent then notify(text .. ": ปิดแล้ว") end
 		end
-	end)
-	return function()
-		if job.active then
-			job.active = false
-			btn.Text = text .. ": ปิด"
-			btn.BackgroundColor3 = C.panel
-		end
+		if not silent then requestSave() end
 	end
+	btn.MouseButton1Click:Connect(function()
+		ctrl.set(not job.active, false)
+	end)
+	return ctrl
 end
 
-local autoBiteBtn = button(mainPage, "กัดอัตโนมัติ: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
-autoBiteBtn.MouseButton1Click:Connect(function()
-	autoBite = not autoBite
+autoBiteBtn = button(mainPage, "กัดอัตโนมัติ: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
+
+setAutoBite = function(state, silent)
+	autoBite = state and true or false
 	biteToken = biteToken + 1
 	local token = biteToken
-	autoBiteBtn.Text = autoBite and "กัดอัตโนมัติ: เปิด" or "กัดอัตโนมัติ: ปิด"
-	autoBiteBtn.BackgroundColor3 = autoBite and C.accent or C.panel
-	if not autoBite then notify("หยุดกัดอัตโนมัติ") return end
-	notify("กัดอัตโนมัติ: เปิด")
+	if autoBiteBtn then
+		autoBiteBtn.Text = autoBite and "กัดอัตโนมัติ: เปิด" or "กัดอัตโนมัติ: ปิด"
+		autoBiteBtn.BackgroundColor3 = autoBite and C.accent or C.panel
+	end
+	if not silent then requestSave() end
+	if not autoBite then
+		if not silent then notify("หยุดกัดอัตโนมัติ") end
+		return
+	end
+	if not silent then notify("กัดอัตโนมัติ: เปิด") end
 	task.spawn(function()
 		local r
 		while autoBite and token == biteToken do
@@ -875,6 +941,10 @@ autoBiteBtn.MouseButton1Click:Connect(function()
 			end
 		end
 	end)
+end
+
+autoBiteBtn.MouseButton1Click:Connect(function()
+	setAutoBite(not autoBite, false)
 end)
 
 local function sniffOnce()
@@ -892,9 +962,9 @@ local function eatOnce()
 	if g then r:FireServer(g) end
 end
 
-local stopAutoSniff = makeAutoToggle("สแกนอัตโนมัติ", SNIFF_INTERVAL, sniffOnce)
-local stopAutoDrink = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
-local stopAutoEat = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
+autoSniffCtrl = makeAutoToggle("สแกนอัตโนมัติ", SNIFF_INTERVAL, sniffOnce)
+autoDrinkCtrl = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
+autoEatCtrl = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
 -- ========== PAGE 2: Assist (ESP) ==========
 local assistPage = scrollPage("Assist")
 
@@ -1011,28 +1081,31 @@ local function refreshAllEsp()
 	end
 end
 
-local espPlayersBtn = button(assistPage, "ESP ผู้เล่น (ชื่อ): เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espPlayersBtn = button(assistPage, "ESP ผู้เล่น (ชื่อ): เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
 espPlayersBtn.MouseButton1Click:Connect(function()
 	espPlayersOn = not espPlayersOn
 	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
 	espPlayersBtn.BackgroundColor3 = espPlayersOn and C.accent or C.panel
 	refreshAllEsp()
+	requestSave()
 end)
 
-local espBoxBtn = button(assistPage, "ESP กล่องสีฟ้า: เปิด", 13, C.blue, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espBoxBtn = button(assistPage, "ESP กล่องสีฟ้า: เปิด", 13, C.blue, nil, { Size = UDim2.new(1, 0, 0, 36) })
 espBoxBtn.MouseButton1Click:Connect(function()
 	espBoxOn = not espBoxOn
 	espBoxBtn.Text = "ESP กล่องสีฟ้า: " .. (espBoxOn and "เปิด" or "ปิด")
 	espBoxBtn.BackgroundColor3 = espBoxOn and C.blue or C.panel
 	refreshAllEsp()
+	requestSave()
 end)
 
-local espHealthBtn = button(assistPage, "ESP แถบเลือด: เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espHealthBtn = button(assistPage, "ESP แถบเลือด: เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
 espHealthBtn.MouseButton1Click:Connect(function()
 	espHealthOn = not espHealthOn
 	espHealthBtn.Text = "ESP แถบเลือด: " .. (espHealthOn and "เปิด" or "ปิด")
 	espHealthBtn.BackgroundColor3 = espHealthOn and C.accent or C.panel
 	refreshAllEsp()
+	requestSave()
 end)
 
 local function toPart(inst)
@@ -1147,8 +1220,9 @@ local function setEspFood(state)
 		end
 	end)
 end
+setEspFoodFn = setEspFood
 
-local espFoodBtn = button(assistPage, "ESP อาหาร: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espFoodBtn = button(assistPage, "ESP อาหาร: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
 espFoodBtn.MouseButton1Click:Connect(function()
 	espFoodOn = not espFoodOn
 	espFoodBtn.Text = "ESP อาหาร: " .. (espFoodOn and "เปิด" or "ปิด")
@@ -1157,19 +1231,49 @@ espFoodBtn.MouseButton1Click:Connect(function()
 		local ok, err = pcall(function() setEspFood(espFoodOn) end)
 		if not ok then warn("[ESP Food] " .. tostring(err)) end
 	end)
+	requestSave()
 end)
 
 -- ========== PAGE 3: Player ==========
 local playerPage = scrollPage("Player")
 
-slider(playerPage, "ความเร็วเดิน", MIN_SPEED, MAX_SPEED, 16, 1, "%d", function(v)
-	speedValue = v
+label(playerPage, "ความเร็วเดินปกติ", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sSpeedWalk = slider(playerPage, "เดินปกติ", MIN_WALK_SPEED, MAX_WALK_SPEED, DEFAULT_WALK_SPEED, 1, "%d", function(v)
+	walkSpeedValue = v
 	speedActive = true
 	local hum = getHumanoid()
-	if hum then hum.WalkSpeed = v end
+	if hum and not UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+		hum.WalkSpeed = v
+	end
 end)
 
-slider(playerPage, "พลังกระโดด", 50, 400, 50, 1, "%d", function(v)
+label(playerPage, "ความเร็วตอนวิ่ง (กด Shift)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sSpeedRun = slider(playerPage, "วิ่ง (Shift)", MIN_RUN_SPEED, MAX_RUN_SPEED, DEFAULT_RUN_SPEED, 1, "%d", function(v)
+	runSpeedValue = v
+	speedActive = true
+	local hum = getHumanoid()
+	if hum and UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+		hum.WalkSpeed = v
+	end
+end)
+
+local resetSpeedBtn = button(playerPage, "รีเซ็ตความเร็ว", 13, C.gray, nil, { Size = UDim2.new(1, 0, 0, 32) })
+resetSpeedBtn.MouseButton1Click:Connect(function()
+	walkSpeedValue = DEFAULT_WALK_SPEED
+	runSpeedValue = DEFAULT_RUN_SPEED
+	speedActive = false
+	if sSpeedWalk then sSpeedWalk.set(DEFAULT_WALK_SPEED, false) end
+	if sSpeedRun then sSpeedRun.set(DEFAULT_RUN_SPEED, false) end
+	local hum = getHumanoid()
+	if hum then hum.WalkSpeed = DEFAULT_WALK_SPEED end
+	notify("รีเซ็ตความเร็วแล้ว")
+	requestSave()
+end)
+
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
+
+label(playerPage, "พลังกระโดด", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sJump = slider(playerPage, "พลังกระโดด", 50, 400, 50, 1, "%d", function(v)
 	jumpValue = v
 	jumpActive = true
 	local hum = getHumanoid()
@@ -1179,13 +1283,16 @@ slider(playerPage, "พลังกระโดด", 50, 400, 50, 1, "%d", funct
 	end
 end)
 
-slider(playerPage, "แรงโน้มถ่วง", MIN_GRAVITY, MAX_GRAVITY, math.floor(DEFAULT_GRAVITY), 10, "%d", function(v)
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
+
+label(playerPage, "แรงโน้มถ่วง", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sGravity = slider(playerPage, "แรงโน้มถ่วง", MIN_GRAVITY, MAX_GRAVITY, math.floor(DEFAULT_GRAVITY), 10, "%d", function(v)
 	gravityValue = v
 	gravityActive = true
 	Workspace.Gravity = v
 end)
 
-local noclipBtn = button(playerPage, "ทะลุกำแพง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+noclipBtn = button(playerPage, "ทะลุกำแพง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
 local function setNoclip(state)
 	noclipOn = state
 	noclipToken = noclipToken + 1
@@ -1217,7 +1324,11 @@ local function setNoclip(state)
 		end
 	end)
 end
-noclipBtn.MouseButton1Click:Connect(function() setNoclip(not noclipOn) end)
+setNoclipFn = setNoclip
+noclipBtn.MouseButton1Click:Connect(function()
+	setNoclip(not noclipOn)
+	requestSave()
+end)
 
 new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
 
@@ -1615,24 +1726,25 @@ end)
 -- ========== PAGE 6: Settings ==========
 local settingsPage = scrollPage("Settings")
 
-slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
+sGuiScale = slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
 	uiScale.Scale = v
 end)
 
-slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
+sFontScale = slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
 	fontScale = v / 14
 	applyFont()
 end)
 
-slider(settingsPage, "ขนาดปุ่มลอย (Pad)", 0.6, 1.6, 1, 0.05, "%.2f", function(v)
+sPadScale = slider(settingsPage, "ขนาดปุ่มลอย (Pad)", 0.6, 1.6, 1, 0.05, "%.2f", function(v)
 	padScale = v
 	for _, p in pairs(pads) do
 		local s = p:FindFirstChildOfClass("UIScale")
 		if s then s.Scale = v end
 	end
+	requestSave()
 end)
 
-label(settingsPage, "RightShift = ซ่อน / แสดงเมนู", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+label(settingsPage, "RightShift = ซ่อน / แสดงเมนู\nระบบจำค่า: บันทึก/โหลดอัตโนมัติ", 12, { Size = UDim2.new(1, 0, 0, 34), TextColor3 = C.dim })
 
 local destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 32) })
 
@@ -1640,7 +1752,13 @@ local destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70
 connect(RunService.Heartbeat, function()
 	local hum = getHumanoid()
 	if hum then
-		if speedActive then hum.WalkSpeed = speedValue end
+		if speedActive then
+			local running = UIS:IsKeyDown(Enum.KeyCode.LeftShift)
+			local target = running and runSpeedValue or walkSpeedValue
+			if hum.WalkSpeed ~= target then
+				hum.WalkSpeed = target
+			end
+		end
 		if jumpActive then
 			if hum.UseJumpPower then hum.JumpPower = jumpValue
 			else hum.JumpHeight = (jumpValue * jumpValue) / (2 * Workspace.Gravity) end
@@ -1707,16 +1825,26 @@ connect(UIS.InputBegan, function(i, gp)
 	if i.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
 end)
 
+-- ========== Save on close ==========
+pcall(function()
+	game:BindToClose(function()
+		pcall(saveConfig)
+	end)
+end)
+connect(Players.PlayerRemoving, function(p)
+	if p == LP then pcall(saveConfig) end
+end)
+
 -- ========== Cleanup ==========
 local function destroyAll()
+	pcall(saveConfig)
 	if followOn and stopFollow then stopFollow() end
 	if stopFriendFollow then stopFriendFollow() end
 	if stopSpectate then stopSpectate() end
-	autoBite = false
-	biteToken = biteToken + 1
-	stopAutoSniff()
-	stopAutoDrink()
-	stopAutoEat()
+	setAutoBite(false, true)
+	if autoSniffCtrl then autoSniffCtrl.set(false, true) end
+	if autoDrinkCtrl then autoDrinkCtrl.set(false, true) end
+	if autoEatCtrl then autoEatCtrl.set(false, true) end
 	espFoodOn = false
 	foodToken = foodToken + 1
 	espPlayersOn = false
@@ -1728,12 +1856,17 @@ local function destroyAll()
 	for p in pairs(healthBars) do removePlayerEsp(p) end
 	noclipOn = false
 	noclipToken = noclipToken + 1
+	speedActive = false
+	jumpActive = false
+	gravityActive = false
 	Workspace.Gravity = DEFAULT_GRAVITY
+	local hum = getHumanoid()
+	if hum then
+		hum.WalkSpeed = DEFAULT_WALK_SPEED
+		if hum.UseJumpPower then hum.JumpPower = 50 else hum.JumpHeight = 7.2 end
+	end
 	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
 	for _, pad in pairs(pads) do pcall(function() pad:Destroy() end) end
-	if fakeDownloadGui and fakeDownloadGui.Parent then
-		pcall(function() fakeDownloadGui:Destroy() end)
-	end
 	pcall(function() gui:Destroy() end)
 end
 destroyBtn.MouseButton1Click:Connect(destroyAll)
@@ -1742,4 +1875,63 @@ destroyBtn.MouseButton1Click:Connect(destroyAll)
 rebuildList()
 refreshCard()
 showPage("Main")
-notify("พร้อมใช้งาน (ESP เปิดอัตโนมัติ)")
+
+local cfg = loadConfig()
+if cfg.espPlayersOn ~= nil then espPlayersOn = cfg.espPlayersOn end
+if cfg.espBoxOn ~= nil then espBoxOn = cfg.espBoxOn end
+if cfg.espHealthOn ~= nil then espHealthOn = cfg.espHealthOn end
+if cfg.espFoodOn ~= nil then espFoodOn = cfg.espFoodOn end
+
+if espPlayersBtn then
+	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
+	espPlayersBtn.BackgroundColor3 = espPlayersOn and C.accent or C.panel
+end
+if espBoxBtn then
+	espBoxBtn.Text = "ESP กล่องสีฟ้า: " .. (espBoxOn and "เปิด" or "ปิด")
+	espBoxBtn.BackgroundColor3 = espBoxOn and C.blue or C.panel
+end
+if espHealthBtn then
+	espHealthBtn.Text = "ESP แถบเลือด: " .. (espHealthOn and "เปิด" or "ปิด")
+	espHealthBtn.BackgroundColor3 = espHealthOn and C.accent or C.panel
+end
+if espFoodBtn then
+	espFoodBtn.Text = "ESP อาหาร: " .. (espFoodOn and "เปิด" or "ปิด")
+	espFoodBtn.BackgroundColor3 = espFoodOn and C.accent or C.panel
+end
+refreshAllEsp()
+if espFoodOn and setEspFoodFn then
+	task.spawn(function() pcall(setEspFoodFn, true) end)
+end
+
+if cfg.autoBite and setAutoBite then setAutoBite(true, true) end
+if cfg.autoSniff and autoSniffCtrl then autoSniffCtrl.set(true, true) end
+if cfg.autoDrink and autoDrinkCtrl then autoDrinkCtrl.set(true, true) end
+if cfg.autoEat and autoEatCtrl then autoEatCtrl.set(true, true) end
+
+if cfg.walkSpeedValue then walkSpeedValue = cfg.walkSpeedValue end
+if cfg.runSpeedValue then runSpeedValue = cfg.runSpeedValue end
+if cfg.speedActive ~= nil then speedActive = cfg.speedActive end
+if sSpeedWalk then sSpeedWalk.set(walkSpeedValue, false) end
+if sSpeedRun then sSpeedRun.set(runSpeedValue, false) end
+if speedActive then
+	local hum = getHumanoid()
+	if hum then hum.WalkSpeed = walkSpeedValue end
+end
+
+if cfg.jumpValue then jumpValue = cfg.jumpValue end
+if cfg.jumpActive ~= nil then jumpActive = cfg.jumpActive end
+if sJump then sJump.set(jumpValue, false) end
+
+if cfg.gravityValue then gravityValue = cfg.gravityValue end
+if cfg.gravityActive ~= nil then gravityActive = cfg.gravityActive end
+if sGravity then sGravity.set(gravityValue, false) end
+if gravityActive then Workspace.Gravity = gravityValue end
+
+if cfg.noclipOn and setNoclipFn then setNoclipFn(true) end
+if cfg.padScale then
+	padScale = cfg.padScale
+	if sPadScale then sPadScale.set(padScale, false) end
+end
+
+notify("พร้อมใช้งาน (บันทึก/โหลดค่าอัตโนมัติ)")
+	
