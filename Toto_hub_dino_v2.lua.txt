@@ -1,0 +1,1921 @@
+--[[
+    TOTO HUB — Fixed ESP + Auto-On + Blue Box + Pad Scale + Floating Run Button
+    - Auto-Save/Load config (จำค่าที่เปิดไว้)
+    - Walk Speed Toggle + Run Speed Toggle + Floating Run Button (🏃🏻) + Lock
+    - Fake Download Screen: 100% แล้วโชว์ "เริ่ม" + ข้อความต้อนรับ (ไม่ปิดเอง)
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local HttpService = game:GetService("HttpService")
+local LP = Players.LocalPlayer
+local playerGuiRef = LP:WaitForChild("PlayerGui")
+
+local LOGO = "rbxassetid://83084419596017"
+local C = {
+	bg = Color3.fromRGB(20, 20, 26),
+	top = Color3.fromRGB(28, 28, 38),
+	panel = Color3.fromRGB(30, 30, 40),
+	accent = Color3.fromRGB(140, 90, 255),
+	accent2 = Color3.fromRGB(214, 128, 255),
+	green = Color3.fromRGB(46, 204, 113),
+	blue = Color3.fromRGB(30, 130, 255),
+	gray = Color3.fromRGB(95, 95, 105),
+	text = Color3.fromRGB(235, 235, 240),
+	dim = Color3.fromRGB(150, 150, 165),
+}
+
+local WAIT_TIMEOUT = 1
+local BITE_INTERVAL = 0.1
+local AUTO_GAP = 0.6
+local SNIFF_INTERVAL = 1
+local DRINK_INTERVAL = 1
+local EAT_INTERVAL = 1
+local MIN_WALK_SPEED = 8
+local MAX_WALK_SPEED = 300
+local DEFAULT_WALK_SPEED = 16
+local MIN_RUN_SPEED = 16
+local MAX_RUN_SPEED = 500
+local DEFAULT_RUN_SPEED = 32
+local MIN_GRAVITY = 0
+local MAX_GRAVITY = 2000
+local DEFAULT_GRAVITY = Workspace.Gravity
+local ESP_NEAR_DISTANCE = 50
+local FOOD_PATHS = { { "Map", "Details", "Essentials", "DownGrass" } }
+local FOOD_KEYWORDS = { "meat", "carcass", "corpse", "food", "fruit", "berry", "fish" }
+local FOOD_MAX_MARKERS = 10
+local FOOD_MAX_DISTANCE = 600
+local FOOD_REFRESH_SECONDS = 10
+local FOLLOW_MIN_DIST = 2
+local FOLLOW_MAX_DIST = 30
+local FOLLOW_DEF_DIST = 5
+
+local function getParent()
+	local ok, res = pcall(function()
+		return (gethui and gethui()) or game:GetService("CoreGui")
+	end)
+	if ok and res then return res end
+	return playerGuiRef
+end
+local guiParent = getParent()
+for _, v in ipairs(guiParent:GetChildren()) do
+	if v.Name == "TotoHub" or v.Name == "FakeDownloadGui" then v:Destroy() end
+end
+for _, v in ipairs(playerGuiRef:GetChildren()) do
+	if v.Name == "TotoHub" or v.Name == "FakeDownloadGui" then v:Destroy() end
+end
+
+local conns = {}
+local function connect(sig, fn)
+	local c = sig:Connect(fn)
+	conns[#conns + 1] = c
+	return c
+end
+
+local function new(class, props, kids)
+	local o = Instance.new(class)
+	local parent
+	for k, v in pairs(props or {}) do
+		if k == "Parent" then parent = v else o[k] = v end
+	end
+	if typeof(kids) == "Instance" then
+		parent = kids
+	elseif type(kids) == "table" then
+		for _, c in ipairs(kids) do c.Parent = o end
+	end
+	if parent then o.Parent = parent end
+	return o
+end
+
+local function corner(o, r)
+	return new("UICorner", { CornerRadius = UDim.new(0, r or 8), Parent = o })
+end
+
+local function pill(o)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(1, 0)
+	c.Parent = o
+end
+
+local texts = {}
+local fontScale = 1
+local function reg(o)
+	texts[#texts + 1] = { o = o, base = o.TextSize }
+	o.TextSize = math.floor(o.TextSize * fontScale + 0.5)
+end
+local function applyFont()
+	local alive = {}
+	for _, t in ipairs(texts) do
+		if t.o.Parent then
+			t.o.TextSize = math.floor(t.base * fontScale + 0.5)
+			alive[#alive + 1] = t
+		end
+	end
+	texts = alive
+end
+
+local function label(parent, str, size, props)
+	local t = new("TextLabel", {
+		BackgroundTransparency = 1, Text = str, TextSize = size,
+		Font = Enum.Font.GothamMedium, TextColor3 = C.text,
+		TextXAlignment = Enum.TextXAlignment.Left, Parent = parent,
+	})
+	for k, v in pairs(props or {}) do t[k] = v end
+	reg(t)
+	return t
+end
+
+local function button(parent, str, size, color, cb, props)
+	local b = new("TextButton", {
+		Text = str, TextSize = size, Font = Enum.Font.GothamBold,
+		TextColor3 = Color3.new(1, 1, 1), BackgroundColor3 = color,
+		BorderSizePixel = 0, AutoButtonColor = true,
+		Active = true, Parent = parent,
+	})
+	for k, v in pairs(props or {}) do b[k] = v end
+	corner(b, 8)
+	reg(b)
+	if cb then
+		b.MouseButton1Click:Connect(function()
+			local ok, err = pcall(cb)
+			if not ok then warn("[Toto Btn] " .. tostring(err)) end
+		end)
+	end
+	return b
+end
+
+local thumbCache = {}
+local function thumb(userId, ttype, size, img)
+	local key = userId .. tostring(ttype)
+	if thumbCache[key] then img.Image = thumbCache[key] return end
+	task.spawn(function()
+		local ok, url = pcall(function()
+			return Players:GetUserThumbnailAsync(userId, ttype, size)
+		end)
+		if ok and url then
+			thumbCache[key] = url
+			if img.Parent then img.Image = url end
+		end
+	end)
+end
+
+local function makeDraggable(handle, targetObj, getScale, isLockedFn)
+	local dragging, start, startPos = false, nil, nil
+	local info = { moved = false }
+	handle.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			info.moved = false
+			start = i.Position
+			startPos = targetObj.Position
+			i.Changed:Connect(function()
+				if i.UserInputState == Enum.UserInputState.End then dragging = false end
+			end)
+		end
+	end)
+	connect(UIS.InputChanged, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			if isLockedFn and isLockedFn() then return end
+			local d = i.Position - start
+			if d.Magnitude > 4 then info.moved = true end
+			if info.moved then
+				local s = getScale and getScale() or 1
+				targetObj.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X / s, startPos.Y.Scale, startPos.Y.Offset + d.Y / s)
+			end
+		end
+	end)
+	return info
+end
+
+-- ========== STATE ==========
+local lastAction = 0
+local autoBite = false
+local biteToken = 0
+local autoSniffCtrl, autoDrinkCtrl, autoEatCtrl
+local espPlayersOn = true
+local espHealthOn = true
+local espBoxOn = true
+local espFoodOn = false
+local playerEsp = {}
+local healthBars = {}
+local espPlayerConns = {}
+local foodCandidates = {}
+local foodMarkers = {}
+local foodToken = 0
+local walkSpeedValue = DEFAULT_WALK_SPEED
+local runSpeedValue = DEFAULT_RUN_SPEED
+local walkSpeedActive = false
+local runSpeedActive = false
+local isRunning = false
+local runPadOn = false
+local runPadLocked = false
+local runPadScale = 1
+local runFab, runFabUIScale, runFabStroke
+local walkToggleBtn, runToggleBtn, runPadToggleBtn, runPadLockBtn
+local jumpValue = 50
+local jumpActive = false
+local gravityValue = DEFAULT_GRAVITY
+local gravityActive = false
+local noclipOn = false
+local noclipToken = 0
+local friendFollowOn = false
+local friendFollowToken = 0
+local spectateOn = false
+local spectateToken = 0
+local friendDistance = 5
+local followTarget = nil
+local followMode = "Behind"
+local followDistance = FOLLOW_DEF_DIST
+local followOn = false
+local followConn = nil
+local orbitSpeed = 60
+local orbitAngle = 0
+local padScale = 1
+
+local followBox
+local refreshCard
+local refreshEntries
+local stopFollow
+local stopFriendFollow
+local stopSpectate
+local espPlayersBtn, espBoxBtn, espHealthBtn, espFoodBtn
+local autoBiteBtn, noclipBtn
+local sSpeedWalk, sSpeedRun, sJump, sGravity
+local sGuiScale, sFontScale, sPadScale, sRunPadScale
+local setAutoBite, setEspFoodFn, setNoclipFn
+
+-- ========== CONFIG PERSISTENCE ==========
+local CONFIG_FILE = "TotoHub_Dino_Config.json"
+
+local function saveConfig()
+	local data = {
+		espPlayersOn = espPlayersOn,
+		espBoxOn = espBoxOn,
+		espHealthOn = espHealthOn,
+		espFoodOn = espFoodOn,
+		autoBite = autoBite,
+		autoSniff = autoSniffCtrl and autoSniffCtrl.job.active or false,
+		autoDrink = autoDrinkCtrl and autoDrinkCtrl.job.active or false,
+		autoEat = autoEatCtrl and autoEatCtrl.job.active or false,
+		walkSpeedActive = walkSpeedActive,
+		runSpeedActive = runSpeedActive,
+		walkSpeedValue = walkSpeedValue,
+		runSpeedValue = runSpeedValue,
+		runPadOn = runPadOn,
+		runPadLocked = runPadLocked,
+		runPadScale = runPadScale,
+		jumpActive = jumpActive,
+		jumpValue = jumpValue,
+		gravityActive = gravityActive,
+		gravityValue = gravityValue,
+		noclipOn = noclipOn,
+		padScale = padScale,
+	}
+	local ok, json = pcall(function() return HttpService:JSONEncode(data) end)
+	if ok and json and writefile then
+		pcall(writefile, CONFIG_FILE, json)
+	end
+	pcall(function()
+		if getgenv then getgenv().TotoDinoConfig = data end
+	end)
+end
+
+local function loadConfig()
+	if isfile and readfile and isfile(CONFIG_FILE) then
+		local ok, res = pcall(function()
+			return HttpService:JSONDecode(readfile(CONFIG_FILE))
+		end)
+		if ok and type(res) == "table" then return res end
+	end
+	local g = getgenv and getgenv().TotoDinoConfig
+	if type(g) == "table" then return g end
+	return {}
+end
+
+local saveDebounce = false
+local function requestSave()
+	if saveDebounce then return end
+	saveDebounce = true
+	task.delay(0.5, function()
+		saveDebounce = false
+		pcall(saveConfig)
+	end)
+end
+
+-- ========== WINDOW ==========
+local gui = new("ScreenGui", {
+	Name = "TotoHub", ResetOnSpawn = false, DisplayOrder = 999,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling, IgnoreGuiInset = true,
+})
+pcall(function() if syn and syn.protect_gui then syn.protect_gui(gui) end end)
+gui.Parent = guiParent
+
+local win = new("Frame", {
+	Name = "Window", AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, 0), Size = UDim2.fromOffset(480, 440),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = gui,
+})
+corner(win, 14)
+new("UIStroke", { Color = Color3.fromRGB(60, 60, 80), Thickness = 1, Parent = win })
+local uiScale = new("UIScale", { Scale = 1, Parent = win })
+
+local titleBar = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = win })
+corner(titleBar, 14)
+new("Frame", { Position = UDim2.new(0, 0, 1, -12), Size = UDim2.new(1, 0, 0, 12), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = titleBar })
+local logoImg = new("ImageLabel", { Position = UDim2.fromOffset(8, 6), Size = UDim2.fromOffset(24, 24), BackgroundTransparency = 1, Image = LOGO, Parent = titleBar })
+corner(logoImg, 6)
+label(titleBar, "TOTO HUB", 16, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0, 100, 1, 0), Font = Enum.Font.GothamBlack })
+local statusLbl = label(titleBar, "พร้อมใช้งาน", 11, { Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -180, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+makeDraggable(titleBar, win, function() return uiScale.Scale end)
+
+local function notify(msg) statusLbl.Text = msg end
+
+button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
+
+local pages, tabBtns = {}, {}
+local function showPage(n)
+	for k, p in pairs(pages) do p.Visible = (k == n) end
+	for k, b in pairs(tabBtns) do b.BackgroundColor3 = (k == n) and C.accent or C.panel end
+end
+
+local tabDefs = {
+	{ "Main", "หลัก" },
+	{ "Assist", "ช่วยเล่น" },
+	{ "Player", "ผู้เล่น" },
+	{ "Friend", "เพื่อน" },
+	{ "Follow", "ขี่แข้น" },
+	{ "Settings", "ตั้งค่า" },
+}
+
+for i, t in ipairs(tabDefs) do
+	tabBtns[t[1]] = button(win, t[2], 11, C.panel, function() showPage(t[1]) end, {
+		Position = UDim2.new((i - 1) / 6, (i == 1) and 10 or 2, 0, 42),
+		Size = UDim2.new(1/6, (i == 1 or i == 6) and -12 or -4, 0, 28),
+	})
+end
+
+local function scrollPage(name)
+	local s = new("ScrollingFrame", {
+		BackgroundTransparency = 1, BorderSizePixel = 0,
+		Position = UDim2.new(0, 10, 0, 76), Size = UDim2.new(1, -20, 1, -128),
+		CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3, Visible = false, Parent = win,
+	})
+	new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder, Parent = s })
+	new("UIPadding", { PaddingRight = UDim.new(0, 6), Parent = s })
+	pages[name] = s
+	return s
+end
+
+local function slider(parent, name, min, max, def, step, fmt, cb)
+	local h = new("Frame", { Size = UDim2.new(1, 0, 0, 42), BackgroundTransparency = 1, Parent = parent })
+	local lbl = label(h, "", 13, { Size = UDim2.new(1, 0, 0, 18) })
+	local bar = new("Frame", { Position = UDim2.new(0, 0, 0, 27), Size = UDim2.new(1, 0, 0, 8), BackgroundColor3 = Color3.fromRGB(50, 50, 62), BorderSizePixel = 0, Parent = h })
+	corner(bar, 4)
+	local fill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = bar })
+	corner(fill, 4)
+	local knob = new("Frame", { AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(16, 16), Position = UDim2.new(0, 0, 0.5, 0), BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0, Parent = bar })
+	corner(knob, 8)
+	local hit = new("TextButton", { Text = "", BackgroundTransparency = 1, Position = UDim2.new(0, 0, 0, 18), Size = UDim2.new(1, 0, 0, 24), Active = true, Parent = h })
+	local val = def
+	local api = { frame = h }
+	function api.set(v, fire)
+		v = math.clamp(math.floor(v / step + 0.5) * step, min, max)
+		val = v
+		local a = (v - min) / (max - min)
+		fill.Size = UDim2.new(a, 0, 1, 0)
+		knob.Position = UDim2.new(a, 0, 0.5, 0)
+		lbl.Text = name .. ": " .. string.format(fmt, v)
+		if fire and cb then cb(v) end
+	end
+	local dragging = false
+	local function fromX(x)
+		local a = math.clamp((x - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+		api.set(min + (max - min) * a, true)
+	end
+	hit.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			if parent:IsA("ScrollingFrame") then parent.ScrollingEnabled = false end
+			fromX(i.Position.X)
+		end
+	end)
+	connect(UIS.InputChanged, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
+			fromX(i.Position.X)
+		end
+	end)
+	connect(UIS.InputEnded, function(i)
+		if dragging and (i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			if parent:IsA("ScrollingFrame") then parent.ScrollingEnabled = true end
+			requestSave()
+		end
+	end)
+	api.set(def, false)
+	return api
+end
+
+local function getHumanoid()
+	local ch = LP.Character
+	return ch and ch:FindFirstChildOfClass("Humanoid")
+end
+
+local function getRootPart()
+	local ch = LP.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+local function getPlayerRoot(p)
+	local ch = p.Character
+	return ch and ch:FindFirstChild("HumanoidRootPart")
+end
+
+local function waitPath(start, names)
+	local cur = start
+	for _, n in ipairs(names) do
+		cur = cur:WaitForChild(n, WAIT_TIMEOUT)
+		if not cur then return nil, n end
+	end
+	return cur
+end
+
+local function findPath(start, names)
+	local cur = start
+	for _, n in ipairs(names) do
+		cur = cur:FindFirstChild(n)
+		if not cur then return nil end
+	end
+	return cur
+end
+
+local function findPlayerByName(text)
+	text = string.lower(string.match(text or "", "^%s*(.-)%s*$") or "")
+	if text == "" then return nil end
+	local partial
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP then
+			local n, d = string.lower(p.Name), string.lower(p.DisplayName)
+			if n == text or d == text then return p end
+			if not partial and (string.find(n, text, 1, true) == 1 or string.find(d, text, 1, true) == 1) then
+				partial = p
+			end
+		end
+	end
+	return partial
+end
+
+local function getRemote(remoteName)
+	local ch = LP.Character
+	if not ch then return nil, "Character" end
+	local c1 = ch:FindFirstChild("CreatureConfigs")
+	local c2 = c1 and c1:FindFirstChild("BaseMoveScript")
+	local c3 = c2 and c2:FindFirstChild("ClientRemotes")
+	local r = c3 and c3:FindFirstChild(remoteName)
+	if r then return r end
+	return waitPath(ch, { "CreatureConfigs", "BaseMoveScript", "ClientRemotes", remoteName })
+end
+
+-- ========== FAKE DOWNLOAD SCREEN ==========
+do
+	local fGui = new("ScreenGui", {
+		Name = "FakeDownloadGui", ResetOnSpawn = false, IgnoreGuiInset = true,
+		DisplayOrder = 9999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, Parent = guiParent,
+	})
+	pcall(function() if syn and syn.protect_gui then syn.protect_gui(fGui) end end)
+
+	local dWin = new("Frame", {
+		Name = "FullScreen", Size = UDim2.fromScale(1, 1), Position = UDim2.fromScale(0, 0),
+		BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = fGui,
+	})
+	new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(26, 16, 48), Color3.fromRGB(10, 6, 18)), Rotation = 90, Parent = dWin })
+	label(dWin, "TOTOHUB", 18, { Position = UDim2.fromOffset(18, 16), Size = UDim2.new(0, 180, 0, 26), Font = Enum.Font.GothamBlack })
+
+	local circleSize = 105
+	local dAvatar = new("ImageLabel", {
+		Size = UDim2.fromOffset(circleSize, circleSize), Position = UDim2.new(0.5, -circleSize / 2, 0.5, -160),
+		BackgroundColor3 = C.panel, BorderSizePixel = 0, Image = "", ScaleType = Enum.ScaleType.Crop, Parent = dWin,
+	})
+	pill(dAvatar)
+	new("UIStroke", { Color = C.accent, Thickness = 2.5, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = dAvatar })
+	thumb(LP.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size420x420, dAvatar)
+
+	label(dWin, LP.DisplayName, 16, {
+		Position = UDim2.new(0.5, -150, 0.5, -48), Size = UDim2.new(0, 300, 0, 24),
+		TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, TextColor3 = C.text, TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+
+	local innerBarW = 200
+	local dInner = new("Frame", {
+		Size = UDim2.fromOffset(innerBarW, 34), Position = UDim2.new(0.5, -innerBarW / 2, 0.5, -20),
+		BackgroundColor3 = C.panel, BorderSizePixel = 0, Parent = dWin,
+	})
+	corner(dInner, 10)
+	new("UIStroke", { Color = C.accent, Thickness = 1.4, Transparency = 0.3, Parent = dInner })
+	label(dInner, "ข้อความของฉัน", 13, { Position = UDim2.fromOffset(12, 0), Size = UDim2.new(1, -40, 1, 0) })
+	local dCheck = label(dInner, "✓", 16, {
+		Position = UDim2.new(1, -32, 0.5, -12), Size = UDim2.fromOffset(24, 24),
+		TextXAlignment = Enum.TextXAlignment.Center, TextColor3 = C.dim, Font = Enum.Font.GothamBold,
+	})
+
+	local startBtn = new("TextButton", {
+		Name = "StartBtn", Size = UDim2.fromOffset(100, 28), Position = UDim2.new(0.5, -50, 0.5, 22),
+		BackgroundColor3 = C.accent, BorderSizePixel = 0, AutoButtonColor = false, Text = "เริ่ม",
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 13, Active = true, Visible = false, Parent = dWin,
+	})
+	corner(startBtn, 8)
+	new("UIStroke", { Color = C.accent2, Thickness = 1.4, Transparency = 0.2, Parent = startBtn })
+
+	local barW, barH = 210, 26
+	local dBarBg = new("Frame", {
+		Size = UDim2.fromOffset(barW, barH), Position = UDim2.new(0.5, -barW / 2, 0.5, 64),
+		BackgroundColor3 = C.panel, BorderSizePixel = 0, Parent = dWin,
+	})
+	pill(dBarBg)
+	new("UIStroke", { Color = C.accent, Thickness = 1.4, Transparency = 0.3, Parent = dBarBg })
+
+	local dBarFill = new("Frame", { Size = UDim2.new(0, 0, 1, 0), BackgroundColor3 = C.accent, BorderSizePixel = 0, Parent = dBarBg })
+	pill(dBarFill)
+	new("UIGradient", { Color = ColorSequence.new(C.accent, C.accent2), Rotation = 0, Parent = dBarFill })
+
+	local dPct = label(dBarBg, "0%", 14, { Position = UDim2.fromScale(0, 0), Size = UDim2.fromScale(1, 1), TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold })
+	dPct.ZIndex = 2
+
+	local dWelcome = label(dWin, "", 14, {
+		Position = UDim2.new(0.5, -160, 0.5, 98), Size = UDim2.new(0, 320, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+		TextXAlignment = Enum.TextXAlignment.Center, Font = Enum.Font.GothamBold, TextColor3 = C.accent2, TextWrapped = true, TextTransparency = 1,
+	})
+
+	local jokeBtn = new("TextButton", {
+		Size = UDim2.fromOffset(40, 24), Position = UDim2.new(1, -16, 1, -16), AnchorPoint = Vector2.new(1, 1),
+		BackgroundTransparency = 1, Text = "มุก", TextColor3 = C.dim, Font = Enum.Font.Gotham, TextSize = 11,
+		TextXAlignment = Enum.TextXAlignment.Right, AutoButtonColor = false, Active = true, Parent = dWin,
+	})
+	reg(jokeBtn)
+
+	local closed = false
+	local function closeGui()
+		if closed then return end
+		closed = true
+		if fGui and fGui.Parent then pcall(function() fGui:Destroy() end) end
+	end
+	jokeBtn.MouseButton1Click:Connect(closeGui)
+	startBtn.MouseButton1Click:Connect(closeGui)
+
+	dWin.BackgroundTransparency = 1
+	TweenService:Create(dWin, TweenInfo.new(0.2), { BackgroundTransparency = 0 }):Play()
+	dAvatar.Size = UDim2.fromOffset(0, 0)
+	dAvatar.Position = UDim2.new(0.5, 0, 0.5, -160 + circleSize / 2)
+	TweenService:Create(dAvatar, TweenInfo.new(0.3, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {
+		Size = UDim2.fromOffset(circleSize, circleSize), Position = UDim2.new(0.5, -circleSize / 2, 0.5, -160),
+	}):Play()
+
+	local stallAt, stallTime, totalDur = 0.11, 1.2, 5.0
+	local function setPct(p)
+		p = math.clamp(p, 0, 1)
+		dBarFill.Size = UDim2.new(p, 0, 1, 0)
+		dPct.Text = tostring(math.floor(p * 100 + 0.5)) .. "%"
+	end
+
+	task.spawn(function()
+		local startT = tick()
+		while not closed and (tick() - startT) < totalDur * stallAt do
+			setPct(stallAt * ((tick() - startT) / (totalDur * stallAt)))
+			task.wait()
+		end
+		if closed then return end
+		setPct(stallAt)
+		task.wait(stallTime)
+		if closed then return end
+		local resumeT = tick()
+		local remaining = totalDur * (1 - stallAt)
+		while not closed and (tick() - resumeT) < remaining do
+			setPct(stallAt + (1 - stallAt) * ((tick() - resumeT) / remaining))
+			task.wait()
+		end
+		if closed then return end
+		setPct(1)
+		dCheck.TextColor3 = C.accent2
+		startBtn.Visible = true
+		dWelcome.Text = "🎉 ยินดีต้อนรับ! ขอให้ใช้สคริปอย่างสนุก"
+		TweenService:Create(dWelcome, TweenInfo.new(0.3), { TextTransparency = 0 }):Play()
+	end)
+end
+
+-- ========== PAGE 1: Main ==========
+local mainPage = scrollPage("Main")
+
+local function runAction(fn)
+	local now = os.clock()
+	if now - lastAction < 0.2 then return end
+	lastAction = now
+	task.spawn(function()
+		local ok, err = pcall(fn)
+		if not ok then warn("[Toto] " .. tostring(err)) end
+	end)
+end
+
+local function doDrink()
+	local r, m = getRemote("Drink")
+	if not r then notify("ไม่พบ: " .. tostring(m)) return end
+	r:FireServer(true)
+	notify("กินน้ำแล้ว")
+end
+
+local function doEat()
+	local r, m = getRemote("Eat")
+	if not r then notify("ไม่พบ: " .. tostring(m)) return end
+	local g = findPath(workspace, { "Map", "Details", "Essentials", "DownGrass", "DownGrass" })
+	if not g then g, m = waitPath(workspace, { "Map", "Details", "Essentials", "DownGrass", "DownGrass" }) end
+	if not g then notify("ไม่พบ: " .. tostring(m)) return end
+	r:FireServer(g)
+	notify("กินหญ้า/เนื้อแล้ว")
+end
+
+local pads = {}
+local padSpawnedRecent = {}
+local holding = {}
+local PAD_LONG_PRESS = 0.5
+
+local function createPad(padTitle, action)
+	if pads[padTitle] then return end
+
+	local pad = new("Frame", {
+		Name = "Pad_" .. padTitle, Size = UDim2.fromOffset(150, 46), Position = UDim2.new(0.5, -75, 0.72, 0),
+		BackgroundColor3 = C.panel, BorderSizePixel = 0, Active = true, ZIndex = 50, Parent = gui,
+	})
+	corner(pad, 10)
+	new("UIStroke", { Color = C.accent, Thickness = 2, Parent = pad })
+	new("UIScale", { Scale = padScale, Parent = pad })
+
+	local actionBtn = new("TextButton", {
+		Name = "ActionBtn", Size = UDim2.new(1, -52, 1, -8), Position = UDim2.fromOffset(4, 4),
+		BackgroundColor3 = C.accent, BorderSizePixel = 0, AutoButtonColor = true, Text = padTitle,
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 12, Active = true, ZIndex = 51, Parent = pad,
+	})
+	corner(actionBtn, 8)
+	reg(actionBtn)
+
+	actionBtn.MouseButton1Click:Connect(function()
+		actionBtn.BackgroundColor3 = C.green
+		task.delay(0.15, function() if actionBtn.Parent then actionBtn.BackgroundColor3 = C.accent end end)
+		runAction(action)
+	end)
+
+	local dragHandle = new("TextButton", {
+		Name = "DragHandle", Size = UDim2.fromOffset(42, 38), Position = UDim2.new(1, -46, 0, 4),
+		BackgroundColor3 = C.gray, BorderSizePixel = 0, AutoButtonColor = false, Text = "✥",
+		TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.GothamBold, TextSize = 20, Active = true, ZIndex = 51, Parent = pad,
+	})
+	corner(dragHandle, 8)
+	reg(dragHandle)
+
+	local padLocked, dragging, didDrag = false, false, false
+	local dragStart, startPos = nil, nil
+
+	dragHandle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			didDrag = false
+			dragStart = input.Position
+			startPos = pad.Position
+		end
+	end)
+
+	connect(UIS.InputChanged, function(input)
+		if not dragging or padLocked then return end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 4 then didDrag = true end
+			if didDrag then
+				local s = padScale
+				pad.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X / s, startPos.Y.Scale, startPos.Y.Offset + delta.Y / s)
+			end
+		end
+	end)
+
+	connect(UIS.InputEnded, function(input)
+		if dragging and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+			dragging = false
+			if not didDrag then
+				padLocked = not padLocked
+				dragHandle.Text = padLocked and "🔒" or "✥"
+				dragHandle.BackgroundColor3 = padLocked and C.accent or C.gray
+				notify(padLocked and (padTitle .. " - ล็อคแล้ว") or (padTitle .. " - ปลดล็อคแล้ว"))
+			end
+			didDrag = false
+		end
+	end)
+
+	pads[padTitle] = pad
+end
+
+local function attachLongPress(btn, padTitle, action)
+	btn.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			holding[padTitle] = os.clock()
+			task.delay(PAD_LONG_PRESS, function()
+				if holding[padTitle] and (os.clock() - holding[padTitle]) >= PAD_LONG_PRESS then
+					holding[padTitle] = nil
+					createPad(padTitle, action)
+					padSpawnedRecent[padTitle] = os.clock()
+				end
+			end)
+		end
+	end)
+	btn.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			holding[padTitle] = nil
+		end
+	end)
+	btn.MouseButton1Click:Connect(function()
+		if padSpawnedRecent[padTitle] and (os.clock() - padSpawnedRecent[padTitle]) < 0.8 then
+			padSpawnedRecent[padTitle] = nil
+			return
+		end
+		runAction(action)
+	end)
+end
+
+local drinkButton = button(mainPage, "กินน้ำ", 14, C.accent, nil, { Size = UDim2.new(1, 0, 0, 40) })
+local eatButton = button(mainPage, "กินหญ้า/เนื้อ", 14, C.accent, nil, { Size = UDim2.new(1, 0, 0, 40) })
+attachLongPress(drinkButton, "กินน้ำ", doDrink)
+attachLongPress(eatButton, "กินหญ้า/เนื้อ", doEat)
+
+label(mainPage, "💡 กดค้าง 0.5 วิ -> ปุ่มลอย [ กิน | ✥ ]
+✥ = ลาก / แตะ = ล็อค", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
+
+local autoJobs = {}
+local autoLoopRunning = false
+
+local function ensureAutoLoop()
+	if autoLoopRunning then return end
+	autoLoopRunning = true
+	task.spawn(function()
+		while true do
+			local anyActive, firedOne = false, false
+			for _, job in ipairs(autoJobs) do
+				if job.active then
+					anyActive = true
+					if os.clock() - job.last >= job.interval then
+						job.last = os.clock()
+						pcall(job.fire)
+						firedOne = true
+						task.wait(AUTO_GAP)
+						break
+					end
+				end
+			end
+			if not anyActive then break end
+			if not firedOne then task.wait(0.1) end
+		end
+		autoLoopRunning = false
+	end)
+end
+
+local function makeAutoToggle(text, interval, fire)
+	local job = { active = false, last = 0, interval = interval, fire = fire }
+	table.insert(autoJobs, job)
+	local btn = button(mainPage, text .. ": ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
+	local function updateVisual()
+		btn.Text = text .. (job.active and ": เปิด" or ": ปิด")
+		btn.BackgroundColor3 = job.active and C.accent or C.panel
+	end
+	local ctrl = { job = job, btn = btn, updateVisual = updateVisual }
+	function ctrl.set(on, silent)
+		job.active = on and true or false
+		job.last = 0
+		updateVisual()
+		if job.active then
+			if not silent then notify(text .. ": เปิด") end
+			ensureAutoLoop()
+		else
+			if not silent then notify(text .. ": ปิดแล้ว") end
+		end
+		if not silent then requestSave() end
+	end
+	btn.MouseButton1Click:Connect(function() ctrl.set(not job.active, false) end)
+	return ctrl
+end
+
+autoBiteBtn = button(mainPage, "กัดอัตโนมัติ: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 34) })
+
+setAutoBite = function(state, silent)
+	autoBite = state and true or false
+	biteToken = biteToken + 1
+	local token = biteToken
+	if autoBiteBtn then
+		autoBiteBtn.Text = autoBite and "กัดอัตโนมัติ: เปิด" or "กัดอัตโนมัติ: ปิด"
+		autoBiteBtn.BackgroundColor3 = autoBite and C.accent or C.panel
+	end
+	if not silent then requestSave() end
+	if not autoBite then
+		if not silent then notify("หยุดกัดอัตโนมัติ") end
+		return
+	end
+	if not silent then notify("กัดอัตโนมัติ: เปิด") end
+	task.spawn(function()
+		local r
+		while autoBite and token == biteToken do
+			if not r or not r.Parent then r = getRemote("AOE") end
+			if r then
+				pcall(function() r:FireServer() end)
+				task.wait(BITE_INTERVAL)
+			else
+				task.wait(1)
+			end
+		end
+	end)
+end
+
+autoBiteBtn.MouseButton1Click:Connect(function() setAutoBite(not autoBite, false) end)
+
+local function sniffOnce()
+	local r = getRemote("Sniff")
+	if r then r:FireServer() end
+end
+local function drinkOnce()
+	local r = getRemote("Drink")
+	if r then r:FireServer(true) end
+end
+local function eatOnce()
+	local r = getRemote("Eat")
+	if not r then return end
+	local g = findPath(workspace, { "Map", "Details", "Essentials", "DownGrass", "DownGrass" })
+	if g then r:FireServer(g) end
+end
+
+autoSniffCtrl = makeAutoToggle("สแกนอัตโนมัติ", SNIFF_INTERVAL, sniffOnce)
+autoDrinkCtrl = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
+autoEatCtrl = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
+
+-- ========== PAGE 2: Assist (ESP) ==========
+local assistPage = scrollPage("Assist")
+
+local function removePlayerEsp(p)
+	local data = playerEsp[p]
+	if data then
+		for _, obj in ipairs(data.objects) do pcall(function() obj:Destroy() end) end
+		playerEsp[p] = nil
+	end
+	local bar = healthBars[p]
+	if bar then
+		pcall(function() bar.frame:Destroy() end)
+		healthBars[p] = nil
+	end
+end
+
+local function refreshPlayerEsp(p)
+	removePlayerEsp(p)
+	if p == LP then return end
+	if not (espPlayersOn or espHealthOn or espBoxOn) then return end
+
+	local ch = p.Character
+	if not ch then return end
+	local root = ch:FindFirstChild("HumanoidRootPart")
+	local hum = ch:FindFirstChildOfClass("Humanoid")
+	if not root then return end
+
+	local objects = {}
+	local entry = { objects = objects, root = root, name = p.DisplayName }
+
+	if espPlayersOn or espBoxOn then
+		local tag = new("BillboardGui", {
+			Adornee = root, AlwaysOnTop = true, Enabled = true,
+			Size = UDim2.fromOffset(130, 18), StudsOffset = Vector3.new(0, 3.2, 0), Parent = playerGuiRef,
+		})
+		local lb = new("TextLabel", {
+			Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1),
+			Font = Enum.Font.GothamBold, TextSize = 11, TextStrokeTransparency = 0.4, Text = p.DisplayName, Parent = tag,
+		})
+		table.insert(objects, tag)
+		entry.label = lb
+	end
+
+	if espBoxOn then
+		local hl = new("Highlight", {
+			Name = "TotoEspBox", Adornee = ch, FillColor = C.blue, FillTransparency = 0.5,
+			OutlineColor = Color3.fromRGB(100, 200, 255), OutlineSize = 2,
+			DepthMode = Enum.HighlightDepthMode.AlwaysOnTop, Parent = workspace,
+		})
+		table.insert(objects, hl)
+	end
+
+	playerEsp[p] = entry
+
+	if (espHealthOn or espBoxOn) and hum then
+		local bar = new("BillboardGui", {
+			Adornee = root, AlwaysOnTop = true, Enabled = true,
+			Size = UDim2.fromOffset(90, 8), StudsOffset = Vector3.new(0, 4.2, 0), Parent = playerGuiRef,
+		})
+		local back = new("Frame", {
+			Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.new(0, 0, 0),
+			BackgroundTransparency = 0.35, BorderSizePixel = 0, Parent = bar,
+		})
+		pill(back)
+		local fill = new("Frame", {
+			Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(80, 255, 90),
+			BorderSizePixel = 0, Parent = back,
+		})
+		pill(fill)
+		table.insert(objects, bar)
+		healthBars[p] = { frame = bar, fill = fill, humanoid = hum }
+	end
+end
+
+local function clearEspPlayerConns()
+	for _, c in ipairs(espPlayerConns) do pcall(function() c:Disconnect() end) end
+	espPlayerConns = {}
+end
+
+local function hookPlayer(p)
+	if p == LP then return end
+	table.insert(espPlayerConns, p.CharacterAdded:Connect(function()
+		task.wait(0.5)
+		pcall(refreshPlayerEsp, p)
+	end))
+	if p.Character then pcall(refreshPlayerEsp, p) end
+end
+
+for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
+table.insert(espPlayerConns, Players.PlayerAdded:Connect(hookPlayer))
+table.insert(espPlayerConns, Players.PlayerRemoving:Connect(removePlayerEsp))
+
+local function refreshAllEsp()
+	for _, p in ipairs(Players:GetPlayers()) do pcall(refreshPlayerEsp, p) end
+end
+
+espPlayersBtn = button(assistPage, "ESP ผู้เล่น (ชื่อ): เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espPlayersBtn.MouseButton1Click:Connect(function()
+	espPlayersOn = not espPlayersOn
+	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
+	espPlayersBtn.BackgroundColor3 = espPlayersOn and C.accent or C.panel
+	refreshAllEsp()
+	requestSave()
+end)
+
+espBoxBtn = button(assistPage, "ESP กล่องสีฟ้า: เปิด", 13, C.blue, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espBoxBtn.MouseButton1Click:Connect(function()
+	espBoxOn = not espBoxOn
+	espBoxBtn.Text = "ESP กล่องสีฟ้า: " .. (espBoxOn and "เปิด" or "ปิด")
+	espBoxBtn.BackgroundColor3 = espBoxOn and C.blue or C.panel
+	refreshAllEsp()
+	requestSave()
+end)
+
+espHealthBtn = button(assistPage, "ESP แถบเลือด: เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espHealthBtn.MouseButton1Click:Connect(function()
+	espHealthOn = not espHealthOn
+	espHealthBtn.Text = "ESP แถบเลือด: " .. (espHealthOn and "เปิด" or "ปิด")
+	espHealthBtn.BackgroundColor3 = espHealthOn and C.accent or C.panel
+	refreshAllEsp()
+	requestSave()
+end)
+
+local function toPart(inst)
+	if inst:IsA("BasePart") then return inst end
+	if inst:IsA("Model") then return inst.PrimaryPart or inst:FindFirstChildWhichIsA("BasePart", true) end
+	return nil
+end
+
+local function collectFood()
+	local found, seen = {}, {}
+	local function add(inst)
+		local part = toPart(inst)
+		if part and not seen[part] then
+			seen[part] = true
+			table.insert(found, { part = part, name = inst.Name })
+		end
+	end
+	for _, path in ipairs(FOOD_PATHS) do
+		local folder = findPath(workspace, path)
+		if folder then
+			if folder:IsA("BasePart") or folder:IsA("Model") then add(folder) end
+			for _, child in ipairs(folder:GetChildren()) do add(child) end
+		end
+	end
+	local count = 0
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		count = count + 1
+		if count % 3000 == 0 then task.wait() end
+		if inst:IsA("BasePart") or inst:IsA("Model") then
+			local lower = string.lower(inst.Name)
+			for _, kw in ipairs(FOOD_KEYWORDS) do
+				if string.find(lower, kw, 1, true) then add(inst) break end
+			end
+		end
+	end
+	return found
+end
+
+local function createFoodMarker()
+	local tag = new("BillboardGui", {
+		AlwaysOnTop = true, Size = UDim2.fromOffset(100, 14),
+		StudsOffset = Vector3.new(0, 2, 0), Enabled = false, Parent = playerGuiRef,
+	})
+	local lb = new("TextLabel", {
+		Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, TextColor3 = C.accent,
+		Font = Enum.Font.GothamBold, TextSize = 10, TextStrokeTransparency = 0.3, Text = "", Parent = tag,
+	})
+	return { tag = tag, label = lb }
+end
+
+local function clearFoodMarkers()
+	for _, m in ipairs(foodMarkers) do pcall(function() m.tag:Destroy() end) end
+	foodMarkers = {}
+end
+
+local function updateFoodMarkers()
+	local myRoot = getRootPart()
+	if not myRoot then return end
+	local origin = myRoot.Position
+	local nearby = {}
+	for _, it in ipairs(foodCandidates) do
+		if it.part.Parent then
+			local dist = (it.part.Position - origin).Magnitude
+			if dist <= FOOD_MAX_DISTANCE then table.insert(nearby, { item = it, distance = dist }) end
+		end
+	end
+	table.sort(nearby, function(a, b) return a.distance < b.distance end)
+	for i = 1, FOOD_MAX_MARKERS do
+		local m, e = foodMarkers[i], nearby[i]
+		if m then
+			if e then
+				m.tag.Adornee = e.item.part
+				m.label.Text = string.format("%s  %d", e.item.name, e.distance)
+				m.tag.Enabled = true
+			else
+				m.tag.Enabled = false
+			end
+		end
+	end
+end
+
+local function setEspFood(state)
+	espFoodOn = state
+	foodToken = foodToken + 1
+	local token = foodToken
+	if not state then
+		clearFoodMarkers()
+		foodCandidates = {}
+		return
+	end
+	clearFoodMarkers()
+	for _ = 1, FOOD_MAX_MARKERS do table.insert(foodMarkers, createFoodMarker()) end
+	task.spawn(function()
+		while espFoodOn and token == foodToken do
+			local found = collectFood()
+			if not (espFoodOn and token == foodToken) then return end
+			foodCandidates = found
+			local waited = 0
+			while espFoodOn and token == foodToken and waited < FOOD_REFRESH_SECONDS do
+				task.wait(0.5)
+				waited = waited + 0.5
+				if #foodCandidates > 0 then updateFoodMarkers() end
+			end
+		end
+	end)
+end
+setEspFoodFn = setEspFood
+
+espFoodBtn = button(assistPage, "ESP อาหาร: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espFoodBtn.MouseButton1Click:Connect(function()
+	espFoodOn = not espFoodOn
+	espFoodBtn.Text = "ESP อาหาร: " .. (espFoodOn and "เปิด" or "ปิด")
+	espFoodBtn.BackgroundColor3 = espFoodOn and C.accent or C.panel
+	task.spawn(function()
+		local ok, err = pcall(function() setEspFood(espFoodOn) end)
+		if not ok then warn("[ESP Food] " .. tostring(err)) end
+	end)
+	requestSave()
+end)
+
+-- ========== PAGE 3: Player ==========
+local playerPage = scrollPage("Player")
+
+-- Helper สำหรับยิง SprintConnection
+local function fireSprint(state)
+	task.spawn(function()
+		pcall(function()
+			local args = { state }
+			LP.Character:WaitForChild("CreatureConfigs", 2)
+				:WaitForChild("BaseMoveScript", 2)
+				:WaitForChild("ClientRemotes", 2)
+				:WaitForChild("SprintConnection", 2)
+				:FireServer(unpack(args))
+		end)
+	end)
+end
+
+-- Helper อัปเดตสีปุ่มลอย 🏃🏻
+local function updateRunFabVisual()
+	if not runFab then return end
+	runFab.Visible = runPadOn
+	if isRunning then
+		runFab.BackgroundColor3 = C.green
+		if runFabStroke then runFabStroke.Color = Color3.fromRGB(160, 255, 190) end
+	else
+		runFab.BackgroundColor3 = C.accent
+		if runFabStroke then runFabStroke.Color = C.accent2 end
+	end
+end
+
+-- สร้างปุ่มลอยวงกลมสีม่วง 🏃🏻
+runFab = new("TextButton", {
+	Name = "TotoRunButton",
+	Position = UDim2.new(1, -85, 0.55, 0),
+	Size = UDim2.fromOffset(58, 58),
+	BackgroundColor3 = C.accent,
+	BorderSizePixel = 0,
+	Text = "🏃🏻",
+	TextSize = 28,
+	Font = Enum.Font.GothamBold,
+	TextColor3 = Color3.new(1, 1, 1),
+	AutoButtonColor = false,
+	Active = true,
+	Visible = false,
+	ZIndex = 60,
+	Parent = gui,
+})
+pill(runFab)
+runFabStroke = new("UIStroke", { Color = C.accent2, Thickness = 2.5, Parent = runFab })
+runFabUIScale = new("UIScale", { Scale = runPadScale, Parent = runFab })
+
+local runFabInfo = makeDraggable(runFab, runFab, function() return runPadScale end, function() return runPadLocked end)
+runFab.MouseButton1Click:Connect(function()
+	if runFabInfo.moved then return end
+	isRunning = not isRunning
+	fireSprint(isRunning)
+	updateRunFabVisual()
+	local hum = getHumanoid()
+	if hum then
+		if isRunning and runSpeedActive then
+			hum.WalkSpeed = runSpeedValue
+		elseif not isRunning and walkSpeedActive then
+			hum.WalkSpeed = walkSpeedValue
+		end
+	end
+	notify(isRunning and "วิ่ง: เปิด (Sprint true)" or "วิ่ง: ปิด (Sprint false)")
+end)
+
+-- Walk Speed + ปุ่มเปิดใช้งาน
+label(playerPage, "ความเร็วเดินปกติ", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sSpeedWalk = slider(playerPage, "เดินปกติ", MIN_WALK_SPEED, MAX_WALK_SPEED, DEFAULT_WALK_SPEED, 1, "%d", function(v)
+	walkSpeedValue = v
+	if walkSpeedActive and not isRunning and not UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+		local hum = getHumanoid()
+		if hum then hum.WalkSpeed = v end
+	end
+end)
+
+walkToggleBtn = button(playerPage, "เปิดใช้งานความเร็วเดิน: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 32) })
+local function updateWalkBtn()
+	walkToggleBtn.Text = "เปิดใช้งานความเร็วเดิน: " .. (walkSpeedActive and "เปิด" or "ปิด")
+	walkToggleBtn.BackgroundColor3 = walkSpeedActive and C.accent or C.panel
+end
+walkToggleBtn.MouseButton1Click:Connect(function()
+	walkSpeedActive = not walkSpeedActive
+	updateWalkBtn()
+	local hum = getHumanoid()
+	if hum and not isRunning and not UIS:IsKeyDown(Enum.KeyCode.LeftShift) then
+		hum.WalkSpeed = walkSpeedActive and walkSpeedValue or DEFAULT_WALK_SPEED
+	end
+	notify(walkSpeedActive and "เปิดใช้งานความเร็วเดินแล้ว" or "ปิดใช้งานความเร็วเดินแล้ว")
+	requestSave()
+end)
+
+-- Run Speed + ปุ่มเปิดใช้งาน + 2 ปุ่มใต้ปุ่ม (เปิดปุ่มลอย 🏃🏻 / ล็อคปุ่ม)
+label(playerPage, "ความเร็วตอนวิ่ง (Shift / ปุ่มลอย 🏃🏻)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sSpeedRun = slider(playerPage, "วิ่ง (Shift)", MIN_RUN_SPEED, MAX_RUN_SPEED, DEFAULT_RUN_SPEED, 1, "%d", function(v)
+	runSpeedValue = v
+	if runSpeedActive and (isRunning or UIS:IsKeyDown(Enum.KeyCode.LeftShift)) then
+		local hum = getHumanoid()
+		if hum then hum.WalkSpeed = v end
+	end
+end)
+
+runToggleBtn = button(playerPage, "เปิดใช้งานความเร็ววิ่ง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 32) })
+local function updateRunBtn()
+	runToggleBtn.Text = "เปิดใช้งานความเร็ววิ่ง: " .. (runSpeedActive and "เปิด" or "ปิด")
+	runToggleBtn.BackgroundColor3 = runSpeedActive and C.accent or C.panel
+end
+runToggleBtn.MouseButton1Click:Connect(function()
+	runSpeedActive = not runSpeedActive
+	updateRunBtn()
+	local hum = getHumanoid()
+	if hum and (isRunning or UIS:IsKeyDown(Enum.KeyCode.LeftShift)) then
+		hum.WalkSpeed = runSpeedActive and runSpeedValue or DEFAULT_WALK_SPEED
+	end
+	notify(runSpeedActive and "เปิดใช้งานความเร็ววิ่งแล้ว" or "ปิดใช้งานความเร็ววิ่งแล้ว")
+	requestSave()
+end)
+
+-- แถว 2 ปุ่มใต้ปุ่มความเร็วในการวิ่ง
+local runPadRow = new("Frame", { Size = UDim2.new(1, 0, 0, 34), BackgroundTransparency = 1, Parent = playerPage })
+
+runPadToggleBtn = button(runPadRow, "ปุ่มลอย 🏃🏻: ปิด", 12, C.panel, nil, {
+	Position = UDim2.new(0, 0, 0, 0),
+	Size = UDim2.new(0.5, -3, 1, 0),
+})
+runPadLockBtn = button(runPadRow, "ล็อคปุ่ม: ปิด", 12, C.panel, nil, {
+	Position = UDim2.new(0.5, 3, 0, 0),
+	Size = UDim2.new(0.5, -3, 1, 0),
+})
+
+local function updateRunPadBtns()
+	runPadToggleBtn.Text = "ปุ่มลอย 🏃🏻: " .. (runPadOn and "เปิด" or "ปิด")
+	runPadToggleBtn.BackgroundColor3 = runPadOn and C.accent or C.panel
+	runPadLockBtn.Text = "ล็อคปุ่ม: " .. (runPadLocked and "เปิด" or "ปิด")
+	runPadLockBtn.BackgroundColor3 = runPadLocked and C.accent or C.panel
+	updateRunFabVisual()
+end
+
+runPadToggleBtn.MouseButton1Click:Connect(function()
+	runPadOn = not runPadOn
+	updateRunPadBtns()
+	notify(runPadOn and "แสดงปุ่มลอย 🏃🏻 แล้ว" or "ซ่อนปุ่มลอย 🏃🏻 แล้ว")
+	requestSave()
+end)
+
+runPadLockBtn.MouseButton1Click:Connect(function()
+	runPadLocked = not runPadLocked
+	updateRunPadBtns()
+	notify(runPadLocked and "ล็อคตำแหน่งปุ่ม 🏃🏻 แล้ว" or "ปลดล็อคปุ่ม 🏃🏻 (ลากได้)")
+	requestSave()
+end)
+
+local resetSpeedBtn = button(playerPage, "รีเซ็ตความเร็ว", 13, C.gray, nil, { Size = UDim2.new(1, 0, 0, 32) })
+resetSpeedBtn.MouseButton1Click:Connect(function()
+	walkSpeedValue = DEFAULT_WALK_SPEED
+	runSpeedValue = DEFAULT_RUN_SPEED
+	walkSpeedActive = false
+	runSpeedActive = false
+	if isRunning then
+		isRunning = false
+		fireSprint(false)
+	end
+	if sSpeedWalk then sSpeedWalk.set(DEFAULT_WALK_SPEED, false) end
+	if sSpeedRun then sSpeedRun.set(DEFAULT_RUN_SPEED, false) end
+	updateWalkBtn()
+	updateRunBtn()
+	updateRunFabVisual()
+	local hum = getHumanoid()
+	if hum then hum.WalkSpeed = DEFAULT_WALK_SPEED end
+	notify("รีเซ็ตความเร็วแล้ว")
+	requestSave()
+end)
+
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
+
+label(playerPage, "พลังกระโดด", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sJump = slider(playerPage, "พลังกระโดด", 50, 400, 50, 1, "%d", function(v)
+	jumpValue = v
+	jumpActive = true
+	local hum = getHumanoid()
+	if hum then
+		if hum.UseJumpPower then hum.JumpPower = v
+		else hum.JumpHeight = (v * v) / (2 * Workspace.Gravity) end
+	end
+end)
+
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
+
+label(playerPage, "แรงโน้มถ่วง", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+sGravity = slider(playerPage, "แรงโน้มถ่วง", MIN_GRAVITY, MAX_GRAVITY, math.floor(DEFAULT_GRAVITY), 10, "%d", function(v)
+	gravityValue = v
+	gravityActive = true
+	Workspace.Gravity = v
+end)
+
+noclipBtn = button(playerPage, "ทะลุกำแพง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+local function setNoclip(state)
+	noclipOn = state
+	noclipToken = noclipToken + 1
+	local token = noclipToken
+	noclipBtn.Text = "ทะลุกำแพง: " .. (state and "เปิด" or "ปิด")
+	noclipBtn.BackgroundColor3 = state and C.accent or C.panel
+	if not state then
+		local ch = LP.Character
+		if ch then
+			for _, part in ipairs(ch:GetDescendants()) do
+				if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+					pcall(function() part.CanCollide = true end)
+				end
+			end
+		end
+		return
+	end
+	task.spawn(function()
+		while noclipOn and token == noclipToken do
+			local ch = LP.Character
+			if ch then
+				for _, part in ipairs(ch:GetDescendants()) do
+					if part:IsA("BasePart") then pcall(function() part.CanCollide = false end) end
+				end
+			end
+			task.wait(0.05)
+		end
+	end)
+end
+setNoclipFn = setNoclip
+noclipBtn.MouseButton1Click:Connect(function()
+	setNoclip(not noclipOn)
+	requestSave()
+end)
+
+new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
+
+label(playerPage, "ผู้เล่นในเซิร์ฟเวอร์ (กดเพื่อเลือกเป้าหมาย)", 12, { Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold })
+local playerList = new("Frame", { Size = UDim2.new(1, 0, 0, 10), BackgroundTransparency = 1, Parent = playerPage, AutomaticSize = Enum.AutomaticSize.Y })
+new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = playerList })
+
+local entries = {}
+refreshEntries = function()
+	for p, b in pairs(entries) do
+		b.BackgroundColor3 = (p == followTarget) and Color3.fromRGB(70, 50, 130) or C.panel
+	end
+end
+
+local function rebuildList()
+	for _, c in ipairs(playerList:GetChildren()) do
+		if c:IsA("GuiButton") then c:Destroy() end
+	end
+	entries = {}
+	for _, p in ipairs(Players:GetPlayers()) do
+		if p ~= LP then
+			local b = new("TextButton", {
+				Text = "", Size = UDim2.new(1, -4, 0, 38), BackgroundColor3 = C.panel,
+				BorderSizePixel = 0, AutoButtonColor = true, Active = true, Parent = playerList,
+			})
+			corner(b, 8)
+			local img = new("ImageLabel", {
+				Position = UDim2.fromOffset(4, 4), Size = UDim2.fromOffset(30, 30),
+				BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Parent = b,
+			})
+			corner(img, 6)
+			thumb(p.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48, img)
+			label(b, p.DisplayName, 12, { Position = UDim2.fromOffset(38, 4), Size = UDim2.new(1, -42, 0, 16), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+			label(b, "@" .. p.Name, 11, { Position = UDim2.fromOffset(38, 20), Size = UDim2.new(1, -42, 0, 14), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+			b.MouseButton1Click:Connect(function()
+				followTarget = p
+				if refreshEntries then refreshEntries() end
+				if followBox then followBox.Text = p.Name end
+				if refreshCard then refreshCard() end
+				notify("เป้าหมาย: " .. p.DisplayName)
+			end)
+			entries[p] = b
+		end
+	end
+end
+
+connect(Players.PlayerAdded, function() task.defer(rebuildList) end)
+connect(Players.PlayerRemoving, function(p)
+	if p == followTarget then
+		if followOn and stopFollow then stopFollow() end
+		followTarget = nil
+		if refreshCard then refreshCard() end
+	end
+	task.defer(rebuildList)
+end)
+
+-- ========== PAGE 4: Friend ==========
+local friendPage = scrollPage("Friend")
+
+label(friendPage, "ชื่อผู้เล่น", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+local friendBox = new("TextBox", {
+	Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.panel, BorderSizePixel = 0,
+	PlaceholderText = "พิมพ์ชื่อเพื่อน", Text = "", ClearTextOnFocus = false, TextColor3 = C.text,
+	PlaceholderColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, Parent = friendPage,
+})
+corner(friendBox, 8)
+new("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = friendBox })
+reg(friendBox)
+
+local friendDistBox = new("TextBox", {
+	Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C.panel, BorderSizePixel = 0,
+	PlaceholderText = "ระยะห่าง (studs)", Text = tostring(friendDistance), ClearTextOnFocus = false,
+	TextColor3 = C.text, PlaceholderColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 13,
+	TextXAlignment = Enum.TextXAlignment.Left, Parent = friendPage,
+})
+corner(friendDistBox, 8)
+new("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = friendDistBox })
+reg(friendDistBox)
+friendDistBox.FocusLost:Connect(function()
+	local typed = tonumber(friendDistBox.Text)
+	if typed then friendDistance = math.clamp(math.floor(typed + 0.5), 3, 50)
+	else friendDistBox.Text = tostring(friendDistance) end
+end)
+
+local friendFollowBtn, spectateBtn
+
+stopFriendFollow = function()
+	friendFollowOn = false
+	friendFollowToken = friendFollowToken + 1
+	if friendFollowBtn then
+		friendFollowBtn.Text = "ตามเพื่อน: ปิด"
+		friendFollowBtn.BackgroundColor3 = C.panel
+	end
+	local hum = getHumanoid()
+	local root = getRootPart()
+	if hum and root then hum:MoveTo(root.Position) end
+end
+
+friendFollowBtn = button(friendPage, "ตามเพื่อน: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+friendFollowBtn.MouseButton1Click:Connect(function()
+	if friendFollowOn then
+		stopFriendFollow()
+		notify("หยุดตามเพื่อน")
+		return
+	end
+	local target = findPlayerByName(friendBox.Text)
+	if not target then notify("ไม่พบผู้เล่น") return end
+	if followOn and stopFollow then stopFollow() end
+
+	friendFollowOn = true
+	friendFollowToken = friendFollowToken + 1
+	local token = friendFollowToken
+	friendFollowBtn.Text = "ตามเพื่อน: เปิด"
+	friendFollowBtn.BackgroundColor3 = C.accent
+	notify("กำลังตาม " .. target.DisplayName)
+
+	task.spawn(function()
+		while friendFollowOn and token == friendFollowToken do
+			if not target.Parent then
+				notify("เพื่อนออกจากเกม")
+				stopFriendFollow()
+				break
+			end
+			local tRoot = getPlayerRoot(target)
+			local mRoot = getRootPart()
+			local hum = getHumanoid()
+			if tRoot and mRoot and hum then
+				local offset = mRoot.Position - tRoot.Position
+				local flat = Vector3.new(offset.X, 0, offset.Z)
+				local dist = flat.Magnitude
+				if dist > friendDistance + 2 then
+					local dir = dist > 0.01 and flat.Unit or Vector3.new(0, 0, 1)
+					hum:MoveTo(tRoot.Position + dir * friendDistance)
+				else
+					hum:MoveTo(mRoot.Position)
+				end
+			end
+			task.wait(0.2)
+		end
+	end)
+end)
+
+stopSpectate = function()
+	if not spectateOn then return end
+	spectateOn = false
+	spectateToken = spectateToken + 1
+	if spectateBtn then
+		spectateBtn.Text = "ดูเพื่อน: ปิด"
+		spectateBtn.BackgroundColor3 = C.panel
+	end
+	local cam = workspace.CurrentCamera
+	local hum = getHumanoid()
+	if cam and hum then cam.CameraSubject = hum end
+end
+
+spectateBtn = button(friendPage, "ดูเพื่อน: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+spectateBtn.MouseButton1Click:Connect(function()
+	if spectateOn then
+		stopSpectate()
+		notify("หยุดดูเพื่อน")
+		return
+	end
+	local target = findPlayerByName(friendBox.Text)
+	if not target then notify("ไม่พบผู้เล่น") return end
+	stopSpectate()
+	spectateOn = true
+	spectateToken = spectateToken + 1
+	local token = spectateToken
+	spectateBtn.Text = "ดูเพื่อน: เปิด"
+	spectateBtn.BackgroundColor3 = C.accent
+	notify("กำลังดู " .. target.DisplayName)
+	task.spawn(function()
+		while spectateOn and token == spectateToken do
+			if not target.Parent then
+				notify("เพื่อนออกจากเกม")
+				stopSpectate()
+				break
+			end
+			local ch = target.Character
+			local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+			local cam = workspace.CurrentCamera
+			if hum and cam and cam.CameraSubject ~= hum then cam.CameraSubject = hum end
+			task.wait(0.3)
+		end
+	end)
+end)
+
+-- ========== PAGE 5: Follow (ขี่แข้น) ==========
+local followPage = scrollPage("Follow")
+
+label(followPage, "ชื่อเป้าหมาย (หรือเลือกจากแท็บผู้เล่น)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+followBox = new("TextBox", {
+	Size = UDim2.new(1, 0, 0, 34), BackgroundColor3 = C.panel, BorderSizePixel = 0,
+	PlaceholderText = "พิมพ์ชื่อผู้เล่น", Text = "", ClearTextOnFocus = false, TextColor3 = C.text,
+	PlaceholderColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, Parent = followPage,
+})
+corner(followBox, 8)
+new("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = followBox })
+reg(followBox)
+
+local card = new("Frame", { Size = UDim2.new(1, 0, 0, 54), BackgroundColor3 = C.panel, BorderSizePixel = 0, Parent = followPage })
+corner(card, 10)
+local cardAv = new("ImageLabel", { Position = UDim2.fromOffset(6, 6), Size = UDim2.fromOffset(42, 42), BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Image = "", Parent = card })
+corner(cardAv, 10)
+local cardName = label(card, "ยังไม่ได้เลือก", 14, { Position = UDim2.fromOffset(54, 8), Size = UDim2.new(1, -60, 0, 18), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+local cardSub = label(card, "เลือกเป้าหมาย", 11, { Position = UDim2.fromOffset(54, 28), Size = UDim2.new(1, -60, 0, 16), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+
+refreshCard = function()
+	if followTarget and followTarget.Parent then
+		cardName.Text = followTarget.DisplayName
+		cardSub.Text = "@" .. followTarget.Name
+		thumb(followTarget.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100, cardAv)
+	else
+		cardName.Text = "ยังไม่ได้เลือก"
+		cardSub.Text = "เลือกเป้าหมาย"
+		cardAv.Image = ""
+	end
+end
+
+local function setFollowTarget(p)
+	followTarget = p
+	if p then
+		followBox.Text = p.Name
+		if refreshEntries then refreshEntries() end
+	end
+	if refreshCard then refreshCard() end
+end
+
+button(followPage, "เลือกเป้าหมาย", 13, C.accent, function()
+	local p = findPlayerByName(followBox.Text)
+	if p then
+		setFollowTarget(p)
+		notify("เป้าหมาย: " .. p.DisplayName)
+	else
+		notify("ไม่พบผู้เล่น")
+	end
+end, { Size = UDim2.new(1, 0, 0, 32) })
+
+followBox.FocusLost:Connect(function(enter)
+	if enter then
+		local p = findPlayerByName(followBox.Text)
+		if p then setFollowTarget(p) end
+	end
+end)
+
+slider(followPage, "ระยะห่าง", FOLLOW_MIN_DIST, FOLLOW_MAX_DIST, followDistance, 0.5, "%.1f studs", function(v)
+	followDistance = v
+end)
+
+label(followPage, "โหมด", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
+local modeRow = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Parent = followPage })
+local modeBtns = {}
+local orbitSlider
+
+local function setMode(m)
+	followMode = m
+	for k, b in pairs(modeBtns) do b.BackgroundColor3 = (k == m) and C.accent or C.panel end
+	if orbitSlider and orbitSlider.frame then
+		if m == "Orbit" then
+			orbitSlider.frame.Visible = true
+			orbitSlider.frame.Size = UDim2.new(1, 0, 0, 42)
+		else
+			orbitSlider.frame.Visible = false
+			orbitSlider.frame.Size = UDim2.new(1, 0, 0, 0)
+		end
+	end
+end
+
+local modes = { { "Behind", "ด้านหลัง" }, { "Above", "บนหัว" }, { "Under", "ใต้เท้า" }, { "Orbit", "หมุนวน" } }
+for i, m in ipairs(modes) do
+	local modeKey = m[1]
+	modeBtns[modeKey] = button(modeRow, m[2], 12, C.panel, function() setMode(modeKey) end, {
+		Position = UDim2.new((i - 1) / 4, (i == 1) and 0 or 3, 0, 0),
+		Size = UDim2.new(1/4, (i == 1 or i == 4) and -3 or -6, 1, 0),
+	})
+end
+setMode("Behind")
+
+orbitSlider = slider(followPage, "ความเร็วหมุน", 10, 360, orbitSpeed, 5, "%d°/วิ", function(v) orbitSpeed = v end)
+orbitSlider.frame.Visible = false
+orbitSlider.frame.Size = UDim2.new(1, 0, 0, 0)
+
+local followBtn = button(followPage, "ติดตาม  •  ปิด", 14, C.gray, nil, { Size = UDim2.new(1, 0, 0, 40) })
+
+local function restoreFollowCollide()
+	local ch = LP.Character
+	if ch then
+		for _, part in ipairs(ch:GetDescendants()) do
+			if part:IsA("BasePart") then pcall(function() part.CanCollide = true end) end
+		end
+	end
+end
+
+stopFollow = function()
+	if followConn then followConn:Disconnect(); followConn = nil end
+	followOn = false
+	local hum = getHumanoid()
+	if hum then hum.PlatformStand = false end
+	restoreFollowCollide()
+	if followBtn then
+		followBtn.Text = "ติดตาม  •  ปิด"
+		TweenService:Create(followBtn, TweenInfo.new(0.2), { BackgroundColor3 = C.gray }):Play()
+	end
+end
+
+local function startFollow()
+	if not (followTarget and followTarget.Parent) then
+		local found = findPlayerByName(followBox.Text)
+		if found then setFollowTarget(found) end
+	end
+	if not (followTarget and followTarget.Parent) then notify("เลือกเป้าหมายก่อน") return end
+	if friendFollowOn then stopFriendFollow() end
+	stopFollow()
+	orbitAngle = 0
+	followOn = true
+	followBtn.Text = "ติดตาม  •  เปิด"
+	TweenService:Create(followBtn, TweenInfo.new(0.2), { BackgroundColor3 = C.green }):Play()
+	notify("กำลังติดตาม " .. followTarget.DisplayName)
+
+	followConn = RunService.RenderStepped:Connect(function(dt)
+		if not followOn then return end
+		if not (followTarget and followTarget.Parent) then
+			stopFollow()
+			notify("เป้าหมายออกจากเกม")
+			return
+		end
+		local tRoot = getPlayerRoot(followTarget)
+		local mRoot = getRootPart()
+		if not (tRoot and mRoot) then return end
+		local hum = getHumanoid()
+		if hum then hum.PlatformStand = true end
+
+		local ch = LP.Character
+		if ch then
+			for _, part in ipairs(ch:GetDescendants()) do
+				if part:IsA("BasePart") and part.CanCollide then pcall(function() part.CanCollide = false end) end
+			end
+		end
+
+		local base = tRoot.CFrame
+		if followMode == "Orbit" then
+			orbitAngle = orbitAngle + math.rad(orbitSpeed) * dt
+			if orbitAngle > math.pi * 2 then orbitAngle = orbitAngle - math.pi * 2 end
+			local pos = base.Position + Vector3.new(math.cos(orbitAngle) * followDistance, 0, math.sin(orbitAngle) * followDistance)
+			local dir = base.Position - pos
+			mRoot.CFrame = CFrame.lookAt(pos, pos + Vector3.new(dir.X, 0, dir.Z))
+		else
+			local off
+			if followMode == "Behind" then off = CFrame.new(0, 0, followDistance)
+			elseif followMode == "Above" then off = CFrame.new(0, followDistance, 0)
+			else off = CFrame.new(0, -followDistance, 0) end
+			local pos = (base * off).Position
+			local rot = base.Rotation
+			if followMode == "Above" then
+				rot = rot * CFrame.Angles(math.rad(-90), 0, 0)
+			elseif followMode == "Under" then
+				rot = rot * CFrame.Angles(0, math.rad(180), 0) * CFrame.Angles(math.rad(90), 0, 0)
+			end
+			mRoot.CFrame = CFrame.new(pos) * rot
+		end
+		mRoot.AssemblyLinearVelocity = Vector3.zero
+		mRoot.AssemblyAngularVelocity = Vector3.zero
+	end)
+end
+
+followBtn.MouseButton1Click:Connect(function()
+	if followOn then stopFollow() else startFollow() end
+end)
+
+-- ========== PAGE 6: Settings ==========
+local settingsPage = scrollPage("Settings")
+
+sGuiScale = slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
+	uiScale.Scale = v
+end)
+
+sFontScale = slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
+	fontScale = v / 14
+	applyFont()
+end)
+
+sPadScale = slider(settingsPage, "ขนาดปุ่มลอย (Pad)", 0.6, 1.6, 1, 0.05, "%.2f", function(v)
+	padScale = v
+	for _, p in pairs(pads) do
+		local s = p:FindFirstChildOfClass("UIScale")
+		if s then s.Scale = v end
+	end
+	requestSave()
+end)
+
+sRunPadScale = slider(settingsPage, "ขนาดปุ่มวิ่งลอย (🏃🏻)", 0.5, 2.0, 1, 0.05, "%.2f", function(v)
+	runPadScale = v
+	if runFabUIScale then runFabUIScale.Scale = v end
+	requestSave()
+end)
+
+label(settingsPage, "RightShift = ซ่อน / แสดงเมนู
+ระบบจำค่า: บันทึก/โหลดอัตโนมัติ", 12, { Size = UDim2.new(1, 0, 0, 34), TextColor3 = C.dim })
+
+local destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 32) })
+
+-- ========== LOOPS ==========
+connect(RunService.Heartbeat, function()
+	local hum = getHumanoid()
+	if hum then
+		local wantRun = isRunning or UIS:IsKeyDown(Enum.KeyCode.LeftShift)
+		if wantRun then
+			if runSpeedActive and hum.WalkSpeed ~= runSpeedValue then
+				hum.WalkSpeed = runSpeedValue
+			end
+		else
+			if walkSpeedActive and hum.WalkSpeed ~= walkSpeedValue then
+				hum.WalkSpeed = walkSpeedValue
+			end
+		end
+		if jumpActive then
+			if hum.UseJumpPower then hum.JumpPower = jumpValue
+			else hum.JumpHeight = (jumpValue * jumpValue) / (2 * Workspace.Gravity) end
+		end
+	end
+	if gravityActive then Workspace.Gravity = gravityValue end
+end)
+
+connect(RunService.Heartbeat, function()
+	if espPlayersOn or espBoxOn then
+		local myRoot = getRootPart()
+		for p, data in pairs(playerEsp) do
+			if data.label and data.root then
+				if not data.root.Parent then
+					pcall(refreshPlayerEsp, p)
+				elseif myRoot then
+					local dist = (data.root.Position - myRoot.Position).Magnitude
+					data.label.Text = (dist <= ESP_NEAR_DISTANCE) and data.name or string.format("%s  %d", data.name, dist)
+				end
+			end
+		end
+	end
+	if espHealthOn or espBoxOn then
+		for p, bar in pairs(healthBars) do
+			local hum = bar.humanoid
+			if not hum or not hum.Parent then
+				local ch = p.Character
+				hum = ch and ch:FindFirstChildOfClass("Humanoid")
+				if hum then bar.humanoid = hum else removePlayerEsp(p) end
+			end
+			if hum then
+				local mx = math.max(hum.MaxHealth, 1)
+				local r = math.clamp(hum.Health / mx, 0, 1)
+				bar.fill.Size = UDim2.new(r, 0, 1, 0)
+				if r > 0.6 then bar.fill.BackgroundColor3 = Color3.fromRGB(80, 255, 90)
+				elseif r > 0.25 then bar.fill.BackgroundColor3 = Color3.fromRGB(255, 200, 60)
+				else bar.fill.BackgroundColor3 = Color3.fromRGB(255, 70, 70) end
+			end
+		end
+	end
+end)
+
+-- ========== Mobile logo button ==========
+local fab = new("ImageButton", {
+	Name = "TotoButton", Position = UDim2.new(0, 20, 0.5, -26), Size = UDim2.fromOffset(52, 52),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0, Image = LOGO, ScaleType = Enum.ScaleType.Fit,
+	AutoButtonColor = false, Active = true, Parent = gui,
+})
+corner(fab, 10)
+new("UIStroke", { Color = C.accent, Thickness = 2, Parent = fab })
+local fabInfo = makeDraggable(fab, fab, function() return 1 end)
+fab.MouseButton1Click:Connect(function()
+	if fabInfo.moved then return end
+	win.Visible = not win.Visible
+end)
+
+connect(UIS.InputBegan, function(i, gp)
+	if gp then return end
+	if i.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
+end)
+
+-- ========== Save on close ==========
+pcall(function() game:BindToClose(function() pcall(saveConfig) end) end)
+connect(Players.PlayerRemoving, function(p) if p == LP then pcall(saveConfig) end end)
+
+-- ========== Cleanup ==========
+local function destroyAll()
+	pcall(saveConfig)
+	if isRunning then
+		isRunning = false
+		fireSprint(false)
+	end
+	if followOn and stopFollow then stopFollow() end
+	if stopFriendFollow then stopFriendFollow() end
+	if stopSpectate then stopSpectate() end
+	setAutoBite(false, true)
+	if autoSniffCtrl then autoSniffCtrl.set(false, true) end
+	if autoDrinkCtrl then autoDrinkCtrl.set(false, true) end
+	if autoEatCtrl then autoEatCtrl.set(false, true) end
+	espFoodOn = false
+	foodToken = foodToken + 1
+	espPlayersOn = false
+	espHealthOn = false
+	espBoxOn = false
+	clearEspPlayerConns()
+	clearFoodMarkers()
+	for p in pairs(playerEsp) do removePlayerEsp(p) end
+	for p in pairs(healthBars) do removePlayerEsp(p) end
+	noclipOn = false
+	noclipToken = noclipToken + 1
+	walkSpeedActive = false
+	runSpeedActive = false
+	jumpActive = false
+	gravityActive = false
+	Workspace.Gravity = DEFAULT_GRAVITY
+	local hum = getHumanoid()
+	if hum then
+		hum.WalkSpeed = DEFAULT_WALK_SPEED
+		if hum.UseJumpPower then hum.JumpPower = 50 else hum.JumpHeight = 7.2 end
+	end
+	for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+	for _, pad in pairs(pads) do pcall(function() pad:Destroy() end) end
+	if runFab then pcall(function() runFab:Destroy() end) end
+	pcall(function() gui:Destroy() end)
+end
+destroyBtn.MouseButton1Click:Connect(destroyAll)
+
+-- ========== Init ==========
+rebuildList()
+refreshCard()
+showPage("Main")
+
+local cfg = loadConfig()
+if cfg.espPlayersOn ~= nil then espPlayersOn = cfg.espPlayersOn end
+if cfg.espBoxOn ~= nil then espBoxOn = cfg.espBoxOn end
+if cfg.espHealthOn ~= nil then espHealthOn = cfg.espHealthOn end
+if cfg.espFoodOn ~= nil then espFoodOn = cfg.espFoodOn end
+
+if espPlayersBtn then
+	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
+	espPlayersBtn.BackgroundColor3 = espPlayersOn and C.accent or C.panel
+end
+if espBoxBtn then
+	espBoxBtn.Text = "ESP กล่องสีฟ้า: " .. (espBoxOn and "เปิด" or "ปิด")
+	espBoxBtn.BackgroundColor3 = espBoxOn and C.blue or C.panel
+end
+if espHealthBtn then
+	espHealthBtn.Text = "ESP แถบเลือด: " .. (espHealthOn and "เปิด" or "ปิด")
+	espHealthBtn.BackgroundColor3 = espHealthOn and C.accent or C.panel
+end
+if espFoodBtn then
+	espFoodBtn.Text = "ESP อาหาร: " .. (espFoodOn and "เปิด" or "ปิด")
+	espFoodBtn.BackgroundColor3 = espFoodOn and C.accent or C.panel
+end
+refreshAllEsp()
+if espFoodOn and setEspFoodFn then task.spawn(function() pcall(setEspFoodFn, true) end) end
+
+if cfg.autoBite and setAutoBite then setAutoBite(true, true) end
+if cfg.autoSniff and autoSniffCtrl then autoSniffCtrl.set(true, true) end
+if cfg.autoDrink and autoDrinkCtrl then autoDrinkCtrl.set(true, true) end
+if cfg.autoEat and autoEatCtrl then autoEatCtrl.set(true, true) end
+
+if cfg.walkSpeedValue then walkSpeedValue = cfg.walkSpeedValue end
+if cfg.runSpeedValue then runSpeedValue = cfg.runSpeedValue end
+if cfg.walkSpeedActive ~= nil then walkSpeedActive = cfg.walkSpeedActive end
+if cfg.runSpeedActive ~= nil then runSpeedActive = cfg.runSpeedActive end
+if cfg.runPadOn ~= nil then runPadOn = cfg.runPadOn end
+if cfg.runPadLocked ~= nil then runPadLocked = cfg.runPadLocked end
+if cfg.runPadScale then runPadScale = cfg.runPadScale end
+
+if sSpeedWalk then sSpeedWalk.set(walkSpeedValue, false) end
+if sSpeedRun then sSpeedRun.set(runSpeedValue, false) end
+if sRunPadScale then sRunPadScale.set(runPadScale, false) end
+if runFabUIScale then runFabUIScale.Scale = runPadScale end
+updateWalkBtn()
+updateRunBtn()
+updateRunPadBtns()
+
+if walkSpeedActive then
+	local hum = getHumanoid()
+	if hum then hum.WalkSpeed = walkSpeedValue end
+end
+
+if cfg.jumpValue then jumpValue = cfg.jumpValue end
+if cfg.jumpActive ~= nil then jumpActive = cfg.jumpActive end
+if sJump then sJump.set(jumpValue, false) end
+
+if cfg.gravityValue then gravityValue = cfg.gravityValue end
+if cfg.gravityActive ~= nil then gravityActive = cfg.gravityActive end
+if sGravity then sGravity.set(gravityValue, false) end
+if gravityActive then Workspace.Gravity = gravityValue end
+
+if cfg.noclipOn and setNoclipFn then setNoclipFn(true) end
+if cfg.padScale then
+	padScale = cfg.padScale
+	if sPadScale then sPadScale.set(padScale, false) end
+end
+
+notify("พร้อมใช้งาน (บันทึก/โหลดค่าอัตโนมัติ)")
