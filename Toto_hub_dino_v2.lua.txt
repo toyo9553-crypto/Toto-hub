@@ -745,8 +745,7 @@ local eatButton = button(mainPage, "กินหญ้า/เนื้อ", 14, 
 attachLongPress(drinkButton, "กินน้ำ", doDrink)
 attachLongPress(eatButton, "กินหญ้า/เนื้อ", doEat)
 
-label(mainPage, "💡 กดค้าง 0.5 วิ -> ปุ่มลอย [ กิน | ✥ ]
-✥ = ลาก / แตะ = ล็อค", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
+label(mainPage, "💡 กดค้าง 0.5 วิ -> ปุ่มลอย [ กิน | ✥ ]\n✥ = ลาก / แตะ = ล็อค", 11, { Size = UDim2.new(1, 0, 0, 32), TextColor3 = C.dim })
 
 local autoJobs = {}
 local autoLoopRunning = false
