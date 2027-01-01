@@ -47,7 +47,7 @@ local ESP_NEAR_DISTANCE = 50
 local FOOD_PATHS = { { "Map", "Details", "Essentials", "DownGrass" } }
 local FOOD_KEYWORDS = { "meat", "carcass", "corpse", "food", "fruit", "berry", "fish" }
 local FOOD_MAX_MARKERS = 10
-local FOOD_MAX_DISTANCE = 600
+local FOOD_MAX_DISTANCE = 4000
 local FOOD_REFRESH_SECONDS = 10
 local FOLLOW_MIN_DIST = 2
 local FOLLOW_MAX_DIST = 30
@@ -222,6 +222,7 @@ local espVehicleOn = false
 local vehicleCandidates = {}
 local vehicleMarkers = {}
 local vehicleToken = 0
+local espSweepTimer = 0
 local walkSpeedValue = DEFAULT_WALK_SPEED
 local runSpeedValue = DEFAULT_RUN_SPEED
 local walkSpeedActive = false
@@ -731,7 +732,17 @@ local function createPad(padTitle, action)
 		BackgroundColor3 = C.panel, BorderSizePixel = 0, Active = true, ZIndex = 50, Parent = gui,
 	})
 	corner(pad, 10)
-	new("UIStroke", { Color = C.accent, Thickness = 2, Parent = pad })
+	local padStroke = new("UIStroke", { Color = Color3.fromRGB(140, 90, 255), Thickness = 2, Parent = pad })
+	local padStrokeGrad = new("UIGradient", {
+		Color = 	ColorSequence.new{
+				ColorSequenceKeypoint.new(0, Color3.fromRGB(140, 90, 255)),
+				ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 105, 180)),
+				ColorSequenceKeypoint.new(0.7, Color3.fromRGB(80, 180, 255)),
+				ColorSequenceKeypoint.new(1, Color3.fromRGB(140, 90, 255)),
+			},
+		Rotation = 0, Parent = padStroke,
+	})
+	TweenService:Create(padStrokeGrad, TweenInfo.new(6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 }):Play()
 	new("UIScale", { Scale = padScale, Parent = pad })
 
 	local actionBtn = new("TextButton", {
@@ -992,11 +1003,17 @@ refreshPlayerEsp = function(p)
 		local healthH = wantsHealth and 8 or 0
 		local gap = (wantsName and wantsHealth) and 3 or 0
 		local tagW = wantsName and 130 or 90
+		local topOff = 3.9
+		pcall(function()
+			local _, bSize = ch:GetBoundingBox()
+			topOff = math.clamp(bSize.Y * 0.5 + 1.5, 3.9, 80)
+		end)
 		local tag = new("BillboardGui", {
-			Adornee = root, AlwaysOnTop = true, Enabled = true,
-			Size = UDim2.fromOffset(tagW, nameH + gap + healthH), StudsOffset = Vector3.new(0, 3.9, 0), Parent = playerGuiRef,
+			Adornee = root, AlwaysOnTop = true, Enabled = true, MaxDistance = 100000,
+			Size = UDim2.fromOffset(tagW, nameH + gap + healthH), StudsOffset = Vector3.new(0, topOff, 0), Parent = playerGuiRef,
 		})
 		table.insert(objects, tag)
+		entry.tag = tag
 		local y = 0
 		if wantsHealth then
 			local back = new("Frame", {
@@ -1033,8 +1050,12 @@ end
 local function hookPlayer(p)
 	if p == LP then return end
 	table.insert(espPlayerConns, p.CharacterAdded:Connect(function()
-		task.wait(0.5)
-		pcall(refreshPlayerEsp, p)
+		for _ = 1, 32 do
+			task.wait(0.25)
+			if not p.Parent then return end
+			pcall(refreshPlayerEsp, p)
+			if playerEsp[p] then break end
+		end
 	end))
 	if p.Character then pcall(refreshPlayerEsp, p) end
 end
@@ -1112,7 +1133,7 @@ end
 
 local function createFoodMarker()
 	local tag = new("BillboardGui", {
-		AlwaysOnTop = true, Size = UDim2.fromOffset(100, 14),
+		AlwaysOnTop = true, MaxDistance = 100000, Size = UDim2.fromOffset(100, 14),
 		StudsOffset = Vector3.new(0, 2, 0), Enabled = false, Parent = playerGuiRef,
 	})
 	local lb = new("TextLabel", {
@@ -1194,7 +1215,7 @@ end)
 
 -- ========== ESP ยานพาหนะ ==========
 local VEHICLE_MAX_MARKERS = 10
-local VEHICLE_MAX_DISTANCE = 800
+local VEHICLE_MAX_DISTANCE = 5000
 local VEHICLE_REFRESH_SECONDS = 6
 
 local function collectVehicles()
@@ -1226,7 +1247,7 @@ end
 
 local function createVehicleMarker()
 	local tag = new("BillboardGui", {
-		AlwaysOnTop = true, Size = UDim2.fromOffset(130, 16),
+		AlwaysOnTop = true, MaxDistance = 100000, Size = UDim2.fromOffset(130, 16),
 		StudsOffset = Vector3.new(0, 2, 0), Enabled = false, Parent = playerGuiRef,
 	})
 	local lb = new("TextLabel", {
@@ -1357,6 +1378,16 @@ runFab = new("TextButton", {
 })
 pill(runFab)
 runFabStroke = new("UIStroke", { Color = C.accent2, Thickness = 2.5, Parent = runFab })
+local runFabStrokeGrad = new("UIGradient", {
+	Color = ColorSequence.new{
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(140, 90, 255)),
+		ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 105, 180)),
+		ColorSequenceKeypoint.new(0.7, Color3.fromRGB(80, 180, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(140, 90, 255)),
+	},
+	Rotation = 0, Parent = runFabStroke,
+})
+TweenService:Create(runFabStrokeGrad, TweenInfo.new(6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 }):Play()
 runFabUIScale = new("UIScale", { Scale = runPadScale, Parent = runFab })
 
 local runFabInfo = makeDraggable(runFab, runFab, function() return runPadScale end, function() return runPadLocked end, true)
@@ -1982,7 +2013,31 @@ connect(RunService.Heartbeat, function()
 	if gravityActive then Workspace.Gravity = gravityValue end
 end)
 
-connect(RunService.Heartbeat, function()
+connect(RunService.Heartbeat, function(dt)
+	espSweepTimer = espSweepTimer + (dt or 0)
+	if espSweepTimer >= 2 then
+		espSweepTimer = 0
+		if espPlayersOn or espHealthOn or espBoxOn then
+			for _, p in ipairs(Players:GetPlayers()) do
+				if p ~= LP then
+					local data = playerEsp[p]
+					local need = not data
+					if not need and (espHealthOn or espBoxOn) and not healthBars[p] then
+						local ch = p.Character
+						need = ch ~= nil and ch:FindFirstChildOfClass("Humanoid") ~= nil
+					end
+					if need then
+						pcall(refreshPlayerEsp, p)
+					elseif data and data.tag and p.Character then
+						pcall(function()
+							local _, bSize = p.Character:GetBoundingBox()
+							data.tag.StudsOffset = Vector3.new(0, math.clamp(bSize.Y * 0.5 + 1.5, 3.9, 80), 0)
+						end)
+					end
+				end
+			end
+		end
+	end
 	if espPlayersOn or espBoxOn then
 		local myRoot = getRootPart()
 		local staleEsp = {}
