@@ -162,9 +162,22 @@ local function thumb(userId, ttype, size, img)
 	end)
 end
 
-local function makeDraggable(handle, targetObj, getScale, isLockedFn)
+local function makeDraggable(handle, targetObj, getScale, isLockedFn, clampOnScreen)
 	local dragging, start, startPos = false, nil, nil
 	local info = { moved = false }
+	local function clampToScreen(pos)
+		if not clampOnScreen then return pos end
+		local cam = workspace.CurrentCamera
+		if not cam then return pos end
+		local vp = cam.ViewportSize
+		local size = targetObj.AbsoluteSize
+		local left = vp.X * pos.X.Scale + pos.X.Offset - targetObj.AnchorPoint.X * size.X
+		local top = vp.Y * pos.Y.Scale + pos.Y.Offset - targetObj.AnchorPoint.Y * size.Y
+		local margin = 6
+		left = math.clamp(left, margin, math.max(vp.X - size.X - margin, margin))
+		top = math.clamp(top, margin, math.max(vp.Y - size.Y - margin, margin))
+		return UDim2.new(pos.X.Scale, left + targetObj.AnchorPoint.X * size.X - vp.X * pos.X.Scale, pos.Y.Scale, top + targetObj.AnchorPoint.Y * size.Y - vp.Y * pos.Y.Scale)
+	end
 	handle.InputBegan:Connect(function(i)
 		if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
 			dragging = true
@@ -183,7 +196,7 @@ local function makeDraggable(handle, targetObj, getScale, isLockedFn)
 			if d.Magnitude > 4 then info.moved = true end
 			if info.moved then
 				local s = getScale and getScale() or 1
-				targetObj.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X / s, startPos.Y.Scale, startPos.Y.Offset + d.Y / s)
+				targetObj.Position = clampToScreen(UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X / s, startPos.Y.Scale, startPos.Y.Offset + d.Y / s))
 			end
 		end
 	end)
@@ -205,6 +218,10 @@ local espPlayerConns = {}
 local foodCandidates = {}
 local foodMarkers = {}
 local foodToken = 0
+local espVehicleOn = false
+local vehicleCandidates = {}
+local vehicleMarkers = {}
+local vehicleToken = 0
 local walkSpeedValue = DEFAULT_WALK_SPEED
 local runSpeedValue = DEFAULT_RUN_SPEED
 local walkSpeedActive = false
@@ -243,13 +260,13 @@ local refreshEntries
 local stopFollow
 local stopFriendFollow
 local stopSpectate
-local espPlayersBtn, espBoxBtn, espHealthBtn, espFoodBtn
+local espPlayersBtn, espBoxBtn, espHealthBtn, espFoodBtn, espVehicleBtn
 local autoBiteBtn, noclipBtn
 local sSpeedWalk, sSpeedRun, sJump, sGravity, sFollowDist
 local setMode, friendDistBox
 local sGuiScale, sFontScale, sPadScale, sRunPadScale
-local setAutoBite, setEspFoodFn, setNoclipFn
-local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp
+local setAutoBite, setEspFoodFn, setNoclipFn, setEspVehicleFn
+local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp, clearVehicleMarkers
 local fireSprint, updateWalkBtn, updateRunBtn, updateRunPadBtns, rebuildList
 local pads, destroyBtn
 
@@ -264,6 +281,7 @@ local function saveConfig()
 		espBoxOn = espBoxOn,
 		espHealthOn = espHealthOn,
 		espFoodOn = espFoodOn,
+		espVehicleOn = espVehicleOn,
 		autoBite = autoBite,
 		autoSniff = autoSniffCtrl and autoSniffCtrl.job.active or false,
 		autoDrink = autoDrinkCtrl and autoDrinkCtrl.job.active or false,
@@ -359,7 +377,7 @@ local logoImg = new("ImageLabel", { Position = UDim2.fromOffset(8, 6), Size = UD
 corner(logoImg, 6)
 label(titleBar, "TOTO HUB", 16, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0, 100, 1, 0), Font = Enum.Font.GothamBlack })
 local statusLbl = label(titleBar, "พร้อมใช้งาน", 11, { Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -180, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
-makeDraggable(titleBar, win, function() return uiScale.Scale end)
+makeDraggable(titleBar, win, function() return uiScale.Scale end, nil, true)
 
 local function notify(msg) statusLbl.Text = msg end
 
@@ -544,6 +562,17 @@ do
 		BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = fGui,
 	})
 	new("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(26, 16, 48), Color3.fromRGB(10, 6, 18)), Rotation = 90, Parent = dWin })
+	local dStroke = new("UIStroke", { Color = Color3.fromRGB(140, 90, 255), Thickness = 4, ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Parent = dWin })
+	local dStrokeGrad = new("UIGradient", {
+		Color = ColorSequence.new{
+			ColorSequenceKeypoint.new(0, Color3.fromRGB(140, 90, 255)),
+			ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 105, 180)),
+			ColorSequenceKeypoint.new(0.7, Color3.fromRGB(80, 180, 255)),
+			ColorSequenceKeypoint.new(1, Color3.fromRGB(140, 90, 255)),
+		},
+		Rotation = 0, Parent = dStroke,
+	})
+	TweenService:Create(dStrokeGrad, TweenInfo.new(6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 }):Play()
 	label(dWin, "TOTOHUB", 18, { Position = UDim2.fromOffset(18, 16), Size = UDim2.new(0, 180, 0, 26), Font = Enum.Font.GothamBlack })
 
 	local circleSize = 105
@@ -746,7 +775,16 @@ local function createPad(padTitle, action)
 			if delta.Magnitude > 4 then didDrag = true end
 			if didDrag then
 				local s = padScale
-				pad.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X / s, startPos.Y.Scale, startPos.Y.Offset + delta.Y / s)
+				local newPos = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X / s, startPos.Y.Scale, startPos.Y.Offset + delta.Y / s)
+				local cam = workspace.CurrentCamera
+				if cam then
+					local vp = cam.ViewportSize
+					local size = pad.AbsoluteSize
+					local left = math.clamp(vp.X * newPos.X.Scale + newPos.X.Offset - pad.AnchorPoint.X * size.X, 6, math.max(vp.X - size.X - 6, 6))
+					local top = math.clamp(vp.Y * newPos.Y.Scale + newPos.Y.Offset - pad.AnchorPoint.Y * size.Y, 6, math.max(vp.Y - size.Y - 6, 6))
+					newPos = UDim2.new(newPos.X.Scale, left + pad.AnchorPoint.X * size.X - vp.X * newPos.X.Scale, newPos.Y.Scale, top + pad.AnchorPoint.Y * size.Y - vp.Y * newPos.Y.Scale)
+				end
+				pad.Position = newPos
 			end
 		end
 	end)
@@ -937,19 +975,6 @@ refreshPlayerEsp = function(p)
 	local objects = {}
 	local entry = { objects = objects, root = root, name = p.DisplayName }
 
-	if espPlayersOn or espBoxOn then
-		local tag = new("BillboardGui", {
-			Adornee = root, AlwaysOnTop = true, Enabled = true,
-			Size = UDim2.fromOffset(130, 18), StudsOffset = Vector3.new(0, 3.2, 0), Parent = playerGuiRef,
-		})
-		local lb = new("TextLabel", {
-			Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1),
-			Font = Enum.Font.GothamBold, TextSize = 11, TextStrokeTransparency = 0.4, Text = p.DisplayName, Parent = tag,
-		})
-		table.insert(objects, tag)
-		entry.label = lb
-	end
-
 	if espBoxOn then
 		local hl = new("Highlight", {
 			Name = "TotoEspBox", Adornee = ch, FillColor = C.blue, FillTransparency = 0.5,
@@ -959,26 +984,45 @@ refreshPlayerEsp = function(p)
 		table.insert(objects, hl)
 	end
 
-	playerEsp[p] = entry
-
-	if (espHealthOn or espBoxOn) and hum then
-		local bar = new("BillboardGui", {
+	-- ป้ายชื่อ + หลอดเลือดรวมใน BillboardGui เดียว: หลอดเลือดอยู่สูงกว่าชื่อเสมอ ไม่ทับซ้อนกัน
+	local wantsName = espPlayersOn or espBoxOn
+	local wantsHealth = (espHealthOn or espBoxOn) and hum ~= nil
+	if wantsName or wantsHealth then
+		local nameH = wantsName and 16 or 0
+		local healthH = wantsHealth and 8 or 0
+		local gap = (wantsName and wantsHealth) and 3 or 0
+		local tagW = wantsName and 130 or 90
+		local tag = new("BillboardGui", {
 			Adornee = root, AlwaysOnTop = true, Enabled = true,
-			Size = UDim2.fromOffset(90, 8), StudsOffset = Vector3.new(0, 4.2, 0), Parent = playerGuiRef,
+			Size = UDim2.fromOffset(tagW, nameH + gap + healthH), StudsOffset = Vector3.new(0, 3.9, 0), Parent = playerGuiRef,
 		})
-		local back = new("Frame", {
-			Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.new(0, 0, 0),
-			BackgroundTransparency = 0.35, BorderSizePixel = 0, Parent = bar,
-		})
-		pill(back)
-		local fill = new("Frame", {
-			Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(80, 255, 90),
-			BorderSizePixel = 0, Parent = back,
-		})
-		pill(fill)
-		table.insert(objects, bar)
-		healthBars[p] = { frame = bar, fill = fill, humanoid = hum }
+		table.insert(objects, tag)
+		local y = 0
+		if wantsHealth then
+			local back = new("Frame", {
+				Position = UDim2.fromOffset((tagW - 90) / 2, y), Size = UDim2.fromOffset(90, healthH),
+				BackgroundColor3 = Color3.new(0, 0, 0), BackgroundTransparency = 0.35, BorderSizePixel = 0, Parent = tag,
+			})
+			pill(back)
+			local fill = new("Frame", {
+				Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(80, 255, 90),
+				BorderSizePixel = 0, Parent = back,
+			})
+			pill(fill)
+			healthBars[p] = { frame = tag, fill = fill, humanoid = hum }
+			y = y + healthH + gap
+		end
+		if wantsName then
+			local lb = new("TextLabel", {
+				Position = UDim2.fromOffset(0, y), Size = UDim2.fromOffset(tagW, nameH),
+				BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1),
+				Font = Enum.Font.GothamBold, TextSize = 11, TextStrokeTransparency = 0.4, Text = p.DisplayName, Parent = tag,
+			})
+			entry.label = lb
+		end
 	end
+
+	playerEsp[p] = entry
 end
 
 clearEspPlayerConns = function()
@@ -1148,6 +1192,119 @@ espFoodBtn.MouseButton1Click:Connect(function()
 	requestSave()
 end)
 
+-- ========== ESP ยานพาหนะ ==========
+local VEHICLE_MAX_MARKERS = 10
+local VEHICLE_MAX_DISTANCE = 800
+local VEHICLE_REFRESH_SECONDS = 6
+
+local function collectVehicles()
+	local found, seen = {}, {}
+	local charModels = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then charModels[plr.Character] = true end
+	end
+	local function addVehicle(rootInst)
+		local part = toPart(rootInst)
+		if part and not seen[part] then
+			seen[part] = true
+			table.insert(found, { part = part, name = rootInst.Name })
+		end
+	end
+	local count = 0
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		count = count + 1
+		if count % 3000 == 0 then task.wait() end
+		if inst:IsA("VehicleSeat") or inst:IsA("Seat") then
+			local model = inst:FindFirstAncestorOfClass("Model")
+			if not (model and charModels[model]) then
+				addVehicle(model or inst)
+			end
+		end
+	end
+	return found
+end
+
+local function createVehicleMarker()
+	local tag = new("BillboardGui", {
+		AlwaysOnTop = true, Size = UDim2.fromOffset(130, 16),
+		StudsOffset = Vector3.new(0, 2, 0), Enabled = false, Parent = playerGuiRef,
+	})
+	local lb = new("TextLabel", {
+		Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(110, 210, 255),
+		Font = Enum.Font.GothamBold, TextSize = 11, TextStrokeTransparency = 0.3, Text = "", Parent = tag,
+	})
+	return { tag = tag, label = lb }
+end
+
+clearVehicleMarkers = function()
+	for _, m in ipairs(vehicleMarkers) do pcall(function() m.tag:Destroy() end) end
+	vehicleMarkers = {}
+end
+
+local function updateVehicleMarkers()
+	local myRoot = getRootPart()
+	if not myRoot then return end
+	local origin = myRoot.Position
+	local nearby = {}
+	for _, it in ipairs(vehicleCandidates) do
+		if it.part.Parent then
+			local dist = (it.part.Position - origin).Magnitude
+			if dist <= VEHICLE_MAX_DISTANCE then table.insert(nearby, { item = it, distance = dist }) end
+		end
+	end
+	table.sort(nearby, function(a, b) return a.distance < b.distance end)
+	for i = 1, VEHICLE_MAX_MARKERS do
+		local m, e = vehicleMarkers[i], nearby[i]
+		if m then
+			if e then
+				m.tag.Adornee = e.item.part
+				m.label.Text = string.format("🚗 %s  %d", e.item.name, e.distance)
+				m.tag.Enabled = true
+			else
+				m.tag.Enabled = false
+			end
+		end
+	end
+end
+
+local function setEspVehicle(state)
+	espVehicleOn = state
+	vehicleToken = vehicleToken + 1
+	local token = vehicleToken
+	if not state then
+		clearVehicleMarkers()
+		vehicleCandidates = {}
+		return
+	end
+	clearVehicleMarkers()
+	for _ = 1, VEHICLE_MAX_MARKERS do table.insert(vehicleMarkers, createVehicleMarker()) end
+	task.spawn(function()
+		while espVehicleOn and token == vehicleToken do
+			vehicleCandidates = collectVehicles()
+			if not (espVehicleOn and token == vehicleToken) then return end
+			local waited = 0
+			while espVehicleOn and token == vehicleToken and waited < VEHICLE_REFRESH_SECONDS do
+				task.wait(0.5)
+				waited = waited + 0.5
+				if #vehicleCandidates > 0 then updateVehicleMarkers() end
+			end
+		end
+	end)
+end
+setEspVehicleFn = setEspVehicle
+
+espVehicleBtn = button(assistPage, "ESP ยานพาหนะ: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espVehicleBtn.MouseButton1Click:Connect(function()
+	espVehicleOn = not espVehicleOn
+	espVehicleBtn.Text = "ESP ยานพาหนะ: " .. (espVehicleOn and "เปิด" or "ปิด")
+	espVehicleBtn.BackgroundColor3 = espVehicleOn and C.accent or C.panel
+	task.spawn(function()
+		local ok, err = pcall(function() setEspVehicle(espVehicleOn) end)
+		if not ok then warn("[ESP Vehicle] " .. tostring(err)) end
+	end)
+	requestSave()
+end)
+
 end
 
 -- ========== PAGE 3: Player ==========
@@ -1202,7 +1359,7 @@ pill(runFab)
 runFabStroke = new("UIStroke", { Color = C.accent2, Thickness = 2.5, Parent = runFab })
 runFabUIScale = new("UIScale", { Scale = runPadScale, Parent = runFab })
 
-local runFabInfo = makeDraggable(runFab, runFab, function() return runPadScale end, function() return runPadLocked end)
+local runFabInfo = makeDraggable(runFab, runFab, function() return runPadScale end, function() return runPadLocked end, true)
 runFab.MouseButton1Click:Connect(function()
 	if runFabInfo.moved then return end
 	isRunning = not isRunning
@@ -1864,6 +2021,7 @@ connect(RunService.Heartbeat, function()
 end)
 
 -- ========== Mobile logo button ==========
+-- ตำแหน่งเริ่มต้นคงที่ทุกครั้งที่รันใหม่: ไม่บันทึกตำแหน่งปุ่มเปิด/ปิดลง config (กลับมาซ้ายกลางเหมือนเดิม)
 local fab = new("ImageButton", {
 	Name = "TotoButton", Position = UDim2.new(0, 20, 0.5, -26), Size = UDim2.fromOffset(52, 52),
 	BackgroundColor3 = C.bg, BorderSizePixel = 0, Image = LOGO, ScaleType = Enum.ScaleType.Fit,
@@ -1881,7 +2039,7 @@ local fabStrokeGrad = new("UIGradient", {
 	Rotation = 90, Parent = fabStroke,
 })
 TweenService:Create(fabStrokeGrad, TweenInfo.new(6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 450 }):Play()
-local fabInfo = makeDraggable(fab, fab, function() return 1 end)
+local fabInfo = makeDraggable(fab, fab, function() return 1 end, nil, true)
 fab.MouseButton1Click:Connect(function()
 	if fabInfo.moved then return end
 	setWinVisible(not winOpen)
@@ -1912,11 +2070,14 @@ local function destroyAll()
 	if autoEatCtrl then autoEatCtrl.set(false, true) end
 	espFoodOn = false
 	foodToken = foodToken + 1
+	espVehicleOn = false
+	vehicleToken = vehicleToken + 1
 	espPlayersOn = false
 	espHealthOn = false
 	espBoxOn = false
 	clearEspPlayerConns()
 	clearFoodMarkers()
+	if clearVehicleMarkers then pcall(clearVehicleMarkers) end
 	local espLeftovers = {}
 	for p in pairs(playerEsp) do table.insert(espLeftovers, p) end
 	for _, p in ipairs(espLeftovers) do removePlayerEsp(p) end
@@ -1952,6 +2113,7 @@ if cfg.espPlayersOn ~= nil then espPlayersOn = cfg.espPlayersOn end
 if cfg.espBoxOn ~= nil then espBoxOn = cfg.espBoxOn end
 if cfg.espHealthOn ~= nil then espHealthOn = cfg.espHealthOn end
 if cfg.espFoodOn ~= nil then espFoodOn = cfg.espFoodOn end
+if cfg.espVehicleOn ~= nil then espVehicleOn = cfg.espVehicleOn end
 
 if espPlayersBtn then
 	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
@@ -1969,8 +2131,13 @@ if espFoodBtn then
 	espFoodBtn.Text = "ESP อาหาร: " .. (espFoodOn and "เปิด" or "ปิด")
 	espFoodBtn.BackgroundColor3 = espFoodOn and C.accent or C.panel
 end
+if espVehicleBtn then
+	espVehicleBtn.Text = "ESP ยานพาหนะ: " .. (espVehicleOn and "เปิด" or "ปิด")
+	espVehicleBtn.BackgroundColor3 = espVehicleOn and C.accent or C.panel
+end
 refreshAllEsp()
 if espFoodOn and setEspFoodFn then task.spawn(function() pcall(setEspFoodFn, true) end) end
+if espVehicleOn and setEspVehicleFn then task.spawn(function() pcall(setEspVehicleFn, true) end) end
 
 if cfg.autoBite and setAutoBite then setAutoBite(true, true) end
 if cfg.autoSniff and autoSniffCtrl then autoSniffCtrl.set(true, true) end
