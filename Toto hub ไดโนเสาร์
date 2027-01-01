@@ -234,6 +234,8 @@ local followConn = nil
 local orbitSpeed = 60
 local orbitAngle = 0
 local padScale = 1
+local guiScaleValue = 1
+local winOpen = true
 
 local followBox
 local refreshCard
@@ -243,12 +245,18 @@ local stopFriendFollow
 local stopSpectate
 local espPlayersBtn, espBoxBtn, espHealthBtn, espFoodBtn
 local autoBiteBtn, noclipBtn
-local sSpeedWalk, sSpeedRun, sJump, sGravity
+local sSpeedWalk, sSpeedRun, sJump, sGravity, sFollowDist
+local setMode, friendDistBox
 local sGuiScale, sFontScale, sPadScale, sRunPadScale
 local setAutoBite, setEspFoodFn, setNoclipFn
+local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp
+local fireSprint, updateWalkBtn, updateRunBtn, updateRunPadBtns, rebuildList
+local pads, destroyBtn
 
 -- ========== CONFIG PERSISTENCE ==========
 local CONFIG_FILE = "TotoHub_Dino_Config.json"
+local CONFIG_FOLDER = "toto_hub"
+local CONFIG_PATHS = { CONFIG_FILE, CONFIG_FOLDER .. "/" .. CONFIG_FILE }
 
 local function saveConfig()
 	local data = {
@@ -273,10 +281,18 @@ local function saveConfig()
 		gravityValue = gravityValue,
 		noclipOn = noclipOn,
 		padScale = padScale,
+		guiScaleValue = guiScaleValue,
+		fontScale = fontScale,
+		followDistance = followDistance,
+		followMode = followMode,
+		friendDistance = friendDistance,
 	}
 	local ok, json = pcall(function() return HttpService:JSONEncode(data) end)
-	if ok and json and writefile then
-		pcall(writefile, CONFIG_FILE, json)
+	if ok and json then
+		pcall(function() if makefolder then makefolder(CONFIG_FOLDER) end end)
+		for _, path in ipairs(CONFIG_PATHS) do
+			pcall(function() if writefile then writefile(path, json) end end)
+		end
 	end
 	pcall(function()
 		if getgenv then getgenv().TotoDinoConfig = data end
@@ -284,13 +300,17 @@ local function saveConfig()
 end
 
 local function loadConfig()
-	if isfile and readfile and isfile(CONFIG_FILE) then
-		local ok, res = pcall(function()
-			return HttpService:JSONDecode(readfile(CONFIG_FILE))
+	for _, path in ipairs(CONFIG_PATHS) do
+		local res
+		local ok = pcall(function()
+			if isfile and readfile and isfile(path) then
+				res = HttpService:JSONDecode(readfile(path))
+			end
 		end)
 		if ok and type(res) == "table" then return res end
 	end
-	local g = getgenv and getgenv().TotoDinoConfig
+	local g
+	pcall(function() if getgenv then g = getgenv().TotoDinoConfig end end)
 	if type(g) == "table" then return g end
 	return {}
 end
@@ -319,7 +339,17 @@ local win = new("Frame", {
 	BackgroundColor3 = C.bg, BorderSizePixel = 0, Parent = gui,
 })
 corner(win, 14)
-new("UIStroke", { Color = Color3.fromRGB(60, 60, 80), Thickness = 1, Parent = win })
+local winStroke = new("UIStroke", { Color = Color3.fromRGB(140, 90, 255), Thickness = 2, Parent = win })
+local winStrokeGrad = new("UIGradient", {
+	Color = ColorSequence.new{
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(140, 90, 255)),
+		ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 105, 180)),
+		ColorSequenceKeypoint.new(0.7, Color3.fromRGB(80, 180, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(140, 90, 255)),
+	},
+	Rotation = 0, Parent = winStroke,
+})
+TweenService:Create(winStrokeGrad, TweenInfo.new(6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 360 }):Play()
 local uiScale = new("UIScale", { Scale = 1, Parent = win })
 
 local titleBar = new("Frame", { Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = C.top, BorderSizePixel = 0, Parent = win })
@@ -333,7 +363,29 @@ makeDraggable(titleBar, win, function() return uiScale.Scale end)
 
 local function notify(msg) statusLbl.Text = msg end
 
-button(titleBar, "-", 18, C.gray, function() win.Visible = false end, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
+local winAnimToken = 0
+local function setWinVisible(show)
+	winOpen = show and true or false
+	winAnimToken = winAnimToken + 1
+	local token = winAnimToken
+	if show then
+		win.Visible = true
+		uiScale.Scale = guiScaleValue * 0.8
+		TweenService:Create(uiScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = guiScaleValue }):Play()
+	else
+		local tw = TweenService:Create(uiScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = guiScaleValue * 0.8 })
+		tw:Play()
+		task.spawn(function()
+			tw.Completed:Wait()
+			if token == winAnimToken and not winOpen then
+				win.Visible = false
+				uiScale.Scale = guiScaleValue
+			end
+		end)
+	end
+end
+
+button(titleBar, "-", 18, C.gray, function() setWinVisible(false) end, { Position = UDim2.new(1, -32, 0, 6), Size = UDim2.fromOffset(24, 24) })
 
 local pages, tabBtns = {}, {}
 local function showPage(n)
@@ -561,6 +613,7 @@ do
 		if closed then return end
 		closed = true
 		if fGui and fGui.Parent then pcall(function() fGui:Destroy() end) end
+		pcall(function() setWinVisible(true) end)
 	end
 	jokeBtn.MouseButton1Click:Connect(closeGui)
 	startBtn.MouseButton1Click:Connect(closeGui)
@@ -606,6 +659,7 @@ do
 end
 
 -- ========== PAGE 1: Main ==========
+do
 local mainPage = scrollPage("Main")
 
 local function runAction(fn)
@@ -635,7 +689,7 @@ local function doEat()
 	notify("กินหญ้า/เนื้อแล้ว")
 end
 
-local pads = {}
+pads = {}
 local padSpawnedRecent = {}
 local holding = {}
 local PAD_LONG_PRESS = 0.5
@@ -850,11 +904,13 @@ end
 autoSniffCtrl = makeAutoToggle("สแกนอัตโนมัติ", SNIFF_INTERVAL, sniffOnce)
 autoDrinkCtrl = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
 autoEatCtrl = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
+end
 
 -- ========== PAGE 2: Assist (ESP) ==========
+do
 local assistPage = scrollPage("Assist")
 
-local function removePlayerEsp(p)
+removePlayerEsp = function(p)
 	local data = playerEsp[p]
 	if data then
 		for _, obj in ipairs(data.objects) do pcall(function() obj:Destroy() end) end
@@ -867,7 +923,7 @@ local function removePlayerEsp(p)
 	end
 end
 
-local function refreshPlayerEsp(p)
+refreshPlayerEsp = function(p)
 	removePlayerEsp(p)
 	if p == LP then return end
 	if not (espPlayersOn or espHealthOn or espBoxOn) then return end
@@ -925,7 +981,7 @@ local function refreshPlayerEsp(p)
 	end
 end
 
-local function clearEspPlayerConns()
+clearEspPlayerConns = function()
 	for _, c in ipairs(espPlayerConns) do pcall(function() c:Disconnect() end) end
 	espPlayerConns = {}
 end
@@ -943,7 +999,7 @@ for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
 table.insert(espPlayerConns, Players.PlayerAdded:Connect(hookPlayer))
 table.insert(espPlayerConns, Players.PlayerRemoving:Connect(removePlayerEsp))
 
-local function refreshAllEsp()
+refreshAllEsp = function()
 	for _, p in ipairs(Players:GetPlayers()) do pcall(refreshPlayerEsp, p) end
 end
 
@@ -1022,7 +1078,7 @@ local function createFoodMarker()
 	return { tag = tag, label = lb }
 end
 
-local function clearFoodMarkers()
+clearFoodMarkers = function()
 	for _, m in ipairs(foodMarkers) do pcall(function() m.tag:Destroy() end) end
 	foodMarkers = {}
 end
@@ -1092,11 +1148,14 @@ espFoodBtn.MouseButton1Click:Connect(function()
 	requestSave()
 end)
 
+end
+
 -- ========== PAGE 3: Player ==========
+do
 local playerPage = scrollPage("Player")
 
 -- Helper สำหรับยิง SprintConnection
-local function fireSprint(state)
+fireSprint = function(state)
 	task.spawn(function()
 		pcall(function()
 			local args = { state }
@@ -1104,7 +1163,7 @@ local function fireSprint(state)
 				:WaitForChild("BaseMoveScript", 2)
 				:WaitForChild("ClientRemotes", 2)
 				:WaitForChild("SprintConnection", 2)
-				:FireServer(unpack(args))
+				:FireServer(table.unpack(args))
 		end)
 	end)
 end
@@ -1168,10 +1227,11 @@ sSpeedWalk = slider(playerPage, "เดินปกติ", MIN_WALK_SPEED, MAX_
 		local hum = getHumanoid()
 		if hum then hum.WalkSpeed = v end
 	end
+	requestSave()
 end)
 
 walkToggleBtn = button(playerPage, "เปิดใช้งานความเร็วเดิน: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 32) })
-local function updateWalkBtn()
+updateWalkBtn = function()
 	walkToggleBtn.Text = "เปิดใช้งานความเร็วเดิน: " .. (walkSpeedActive and "เปิด" or "ปิด")
 	walkToggleBtn.BackgroundColor3 = walkSpeedActive and C.accent or C.panel
 end
@@ -1194,10 +1254,11 @@ sSpeedRun = slider(playerPage, "วิ่ง (Shift)", MIN_RUN_SPEED, MAX_RUN_SP
 		local hum = getHumanoid()
 		if hum then hum.WalkSpeed = v end
 	end
+	requestSave()
 end)
 
 runToggleBtn = button(playerPage, "เปิดใช้งานความเร็ววิ่ง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 32) })
-local function updateRunBtn()
+updateRunBtn = function()
 	runToggleBtn.Text = "เปิดใช้งานความเร็ววิ่ง: " .. (runSpeedActive and "เปิด" or "ปิด")
 	runToggleBtn.BackgroundColor3 = runSpeedActive and C.accent or C.panel
 end
@@ -1224,7 +1285,7 @@ runPadLockBtn = button(runPadRow, "ล็อคปุ่ม: ปิด", 12, C.p
 	Size = UDim2.new(0.5, -3, 1, 0),
 })
 
-local function updateRunPadBtns()
+updateRunPadBtns = function()
 	runPadToggleBtn.Text = "ปุ่มลอย 🏃🏻: " .. (runPadOn and "เปิด" or "ปิด")
 	runPadToggleBtn.BackgroundColor3 = runPadOn and C.accent or C.panel
 	runPadLockBtn.Text = "ล็อคปุ่ม: " .. (runPadLocked and "เปิด" or "ปิด")
@@ -1278,6 +1339,7 @@ sJump = slider(playerPage, "พลังกระโดด", 50, 400, 50, 1, "%d
 		if hum.UseJumpPower then hum.JumpPower = v
 		else hum.JumpHeight = (v * v) / (2 * Workspace.Gravity) end
 	end
+	requestSave()
 end)
 
 new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
@@ -1287,6 +1349,7 @@ sGravity = slider(playerPage, "แรงโน้มถ่วง", MIN_GRAVITY, 
 	gravityValue = v
 	gravityActive = true
 	Workspace.Gravity = v
+	requestSave()
 end)
 
 noclipBtn = button(playerPage, "ทะลุกำแพง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
@@ -1338,7 +1401,7 @@ refreshEntries = function()
 	end
 end
 
-local function rebuildList()
+rebuildList = function()
 	for _, c in ipairs(playerList:GetChildren()) do
 		if c:IsA("GuiButton") then c:Destroy() end
 	end
@@ -1380,7 +1443,10 @@ connect(Players.PlayerRemoving, function(p)
 	task.defer(rebuildList)
 end)
 
+end
+
 -- ========== PAGE 4: Friend ==========
+do
 local friendPage = scrollPage("Friend")
 
 label(friendPage, "ชื่อผู้เล่น", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1393,7 +1459,7 @@ corner(friendBox, 8)
 new("UIPadding", { PaddingLeft = UDim.new(0, 10), Parent = friendBox })
 reg(friendBox)
 
-local friendDistBox = new("TextBox", {
+friendDistBox = new("TextBox", {
 	Size = UDim2.new(1, 0, 0, 30), BackgroundColor3 = C.panel, BorderSizePixel = 0,
 	PlaceholderText = "ระยะห่าง (studs)", Text = tostring(friendDistance), ClearTextOnFocus = false,
 	TextColor3 = C.text, PlaceholderColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 13,
@@ -1406,6 +1472,7 @@ friendDistBox.FocusLost:Connect(function()
 	local typed = tonumber(friendDistBox.Text)
 	if typed then friendDistance = math.clamp(math.floor(typed + 0.5), 3, 50)
 	else friendDistBox.Text = tostring(friendDistance) end
+	requestSave()
 end)
 
 local friendFollowBtn, spectateBtn
@@ -1511,7 +1578,10 @@ spectateBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
+end
+
 -- ========== PAGE 5: Follow (ขี่แข้น) ==========
+do
 local followPage = scrollPage("Follow")
 
 label(followPage, "ชื่อเป้าหมาย (หรือเลือกจากแท็บผู้เล่น)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1569,8 +1639,9 @@ followBox.FocusLost:Connect(function(enter)
 	end
 end)
 
-slider(followPage, "ระยะห่าง", FOLLOW_MIN_DIST, FOLLOW_MAX_DIST, followDistance, 0.5, "%.1f studs", function(v)
+sFollowDist = slider(followPage, "ระยะห่าง", FOLLOW_MIN_DIST, FOLLOW_MAX_DIST, followDistance, 0.5, "%.1f studs", function(v)
 	followDistance = v
+	requestSave()
 end)
 
 label(followPage, "โหมด", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1578,7 +1649,7 @@ local modeRow = new("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTranspar
 local modeBtns = {}
 local orbitSlider
 
-local function setMode(m)
+setMode = function(m)
 	followMode = m
 	for k, b in pairs(modeBtns) do b.BackgroundColor3 = (k == m) and C.accent or C.panel end
 	if orbitSlider and orbitSlider.frame then
@@ -1595,7 +1666,7 @@ end
 local modes = { { "Behind", "ด้านหลัง" }, { "Above", "บนหัว" }, { "Under", "ใต้เท้า" }, { "Orbit", "หมุนวน" } }
 for i, m in ipairs(modes) do
 	local modeKey = m[1]
-	modeBtns[modeKey] = button(modeRow, m[2], 12, C.panel, function() setMode(modeKey) end, {
+	modeBtns[modeKey] = button(modeRow, m[2], 12, C.panel, function() setMode(modeKey); requestSave() end, {
 		Position = UDim2.new((i - 1) / 4, (i == 1) and 0 or 3, 0, 0),
 		Size = UDim2.new(1/4, (i == 1 or i == 4) and -3 or -6, 1, 0),
 	})
@@ -1693,16 +1764,22 @@ followBtn.MouseButton1Click:Connect(function()
 	if followOn then stopFollow() else startFollow() end
 end)
 
+end
+
 -- ========== PAGE 6: Settings ==========
+do
 local settingsPage = scrollPage("Settings")
 
 sGuiScale = slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
-	uiScale.Scale = v
+	guiScaleValue = v
+	if winOpen then uiScale.Scale = v end
+	requestSave()
 end)
 
 sFontScale = slider(settingsPage, "ขนาดตัวอักษร", 10, 22, 14, 1, "%d", function(v)
 	fontScale = v / 14
 	applyFont()
+	requestSave()
 end)
 
 sPadScale = slider(settingsPage, "ขนาดปุ่มลอย (Pad)", 0.6, 1.6, 1, 0.05, "%.2f", function(v)
@@ -1720,10 +1797,11 @@ sRunPadScale = slider(settingsPage, "ขนาดปุ่มวิ่งลอ�
 	requestSave()
 end)
 
-label(settingsPage, "RightShift = ซ่อน / แสดงเมนู
-ระบบจำค่า: บันทึก/โหลดอัตโนมัติ", 12, { Size = UDim2.new(1, 0, 0, 34), TextColor3 = C.dim })
+label(settingsPage, "RightShift = ซ่อน / แสดงเมนู\nระบบจำค่า: บันทึก/โหลดอัตโนมัติ", 12, { Size = UDim2.new(1, 0, 0, 34), TextColor3 = C.dim })
 
-local destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 32) })
+destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 32) })
+
+end
 
 -- ========== LOOPS ==========
 connect(RunService.Heartbeat, function()
@@ -1750,24 +1828,27 @@ end)
 connect(RunService.Heartbeat, function()
 	if espPlayersOn or espBoxOn then
 		local myRoot = getRootPart()
+		local staleEsp = {}
 		for p, data in pairs(playerEsp) do
 			if data.label and data.root then
 				if not data.root.Parent then
-					pcall(refreshPlayerEsp, p)
+					table.insert(staleEsp, p)
 				elseif myRoot then
 					local dist = (data.root.Position - myRoot.Position).Magnitude
 					data.label.Text = (dist <= ESP_NEAR_DISTANCE) and data.name or string.format("%s  %d", data.name, dist)
 				end
 			end
 		end
+		for _, p in ipairs(staleEsp) do pcall(refreshPlayerEsp, p) end
 	end
 	if espHealthOn or espBoxOn then
+		local staleBars = {}
 		for p, bar in pairs(healthBars) do
 			local hum = bar.humanoid
 			if not hum or not hum.Parent then
 				local ch = p.Character
 				hum = ch and ch:FindFirstChildOfClass("Humanoid")
-				if hum then bar.humanoid = hum else removePlayerEsp(p) end
+				if hum then bar.humanoid = hum else table.insert(staleBars, p) end
 			end
 			if hum then
 				local mx = math.max(hum.MaxHealth, 1)
@@ -1778,6 +1859,7 @@ connect(RunService.Heartbeat, function()
 				else bar.fill.BackgroundColor3 = Color3.fromRGB(255, 70, 70) end
 			end
 		end
+		for _, p in ipairs(staleBars) do removePlayerEsp(p) end
 	end
 end)
 
@@ -1788,16 +1870,26 @@ local fab = new("ImageButton", {
 	AutoButtonColor = false, Active = true, Parent = gui,
 })
 corner(fab, 10)
-new("UIStroke", { Color = C.accent, Thickness = 2, Parent = fab })
+local fabStroke = new("UIStroke", { Color = Color3.fromRGB(140, 90, 255), Thickness = 2, Parent = fab })
+local fabStrokeGrad = new("UIGradient", {
+	Color = ColorSequence.new{
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(140, 90, 255)),
+		ColorSequenceKeypoint.new(0.35, Color3.fromRGB(255, 105, 180)),
+		ColorSequenceKeypoint.new(0.7, Color3.fromRGB(80, 180, 255)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(140, 90, 255)),
+	},
+	Rotation = 90, Parent = fabStroke,
+})
+TweenService:Create(fabStrokeGrad, TweenInfo.new(6, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, -1), { Rotation = 450 }):Play()
 local fabInfo = makeDraggable(fab, fab, function() return 1 end)
 fab.MouseButton1Click:Connect(function()
 	if fabInfo.moved then return end
-	win.Visible = not win.Visible
+	setWinVisible(not winOpen)
 end)
 
 connect(UIS.InputBegan, function(i, gp)
 	if gp then return end
-	if i.KeyCode == Enum.KeyCode.RightShift then win.Visible = not win.Visible end
+	if i.KeyCode == Enum.KeyCode.RightShift then setWinVisible(not winOpen) end
 end)
 
 -- ========== Save on close ==========
@@ -1825,8 +1917,12 @@ local function destroyAll()
 	espBoxOn = false
 	clearEspPlayerConns()
 	clearFoodMarkers()
-	for p in pairs(playerEsp) do removePlayerEsp(p) end
-	for p in pairs(healthBars) do removePlayerEsp(p) end
+	local espLeftovers = {}
+	for p in pairs(playerEsp) do table.insert(espLeftovers, p) end
+	for _, p in ipairs(espLeftovers) do removePlayerEsp(p) end
+	local barLeftovers = {}
+	for p in pairs(healthBars) do table.insert(barLeftovers, p) end
+	for _, p in ipairs(barLeftovers) do removePlayerEsp(p) end
 	noclipOn = false
 	noclipToken = noclipToken + 1
 	walkSpeedActive = false
@@ -1915,6 +2011,26 @@ if cfg.noclipOn and setNoclipFn then setNoclipFn(true) end
 if cfg.padScale then
 	padScale = cfg.padScale
 	if sPadScale then sPadScale.set(padScale, false) end
+end
+
+if type(cfg.guiScaleValue) == "number" then guiScaleValue = math.clamp(cfg.guiScaleValue, 0.6, 1.4) end
+if sGuiScale then sGuiScale.set(guiScaleValue, false) end
+if winOpen then uiScale.Scale = guiScaleValue end
+
+if type(cfg.fontScale) == "number" then fontScale = math.clamp(cfg.fontScale, 0.5, 2) end
+if sFontScale then sFontScale.set(math.floor(fontScale * 14 + 0.5), false) end
+applyFont()
+
+if type(cfg.followDistance) == "number" then followDistance = math.clamp(cfg.followDistance, FOLLOW_MIN_DIST, FOLLOW_MAX_DIST) end
+if sFollowDist then sFollowDist.set(followDistance, false) end
+
+if cfg.followMode == "Behind" or cfg.followMode == "Above" or cfg.followMode == "Under" or cfg.followMode == "Orbit" then
+	if setMode then pcall(setMode, cfg.followMode) end
+end
+
+if type(cfg.friendDistance) == "number" then
+	friendDistance = math.clamp(math.floor(cfg.friendDistance + 0.5), 3, 50)
+	if friendDistBox then friendDistBox.Text = tostring(friendDistance) end
 end
 
 notify("พร้อมใช้งาน (บันทึก/โหลดค่าอัตโนมัติ)")
