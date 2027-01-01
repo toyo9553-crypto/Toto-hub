@@ -246,9 +246,6 @@ local autoBiteBtn, noclipBtn
 local sSpeedWalk, sSpeedRun, sJump, sGravity
 local sGuiScale, sFontScale, sPadScale, sRunPadScale
 local setAutoBite, setEspFoodFn, setNoclipFn
-local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp
-local fireSprint, updateWalkBtn, updateRunBtn, updateRunPadBtns, rebuildList
-local pads, destroyBtn
 
 -- ========== CONFIG PERSISTENCE ==========
 local CONFIG_FILE = "TotoHub_Dino_Config.json"
@@ -293,8 +290,7 @@ local function loadConfig()
 		end)
 		if ok and type(res) == "table" then return res end
 	end
-	local g
-	pcall(function() if getgenv then g = getgenv().TotoDinoConfig end end)
+	local g = getgenv and getgenv().TotoDinoConfig
 	if type(g) == "table" then return g end
 	return {}
 end
@@ -610,7 +606,6 @@ do
 end
 
 -- ========== PAGE 1: Main ==========
-do
 local mainPage = scrollPage("Main")
 
 local function runAction(fn)
@@ -640,7 +635,7 @@ local function doEat()
 	notify("กินหญ้า/เนื้อแล้ว")
 end
 
-pads = {}
+local pads = {}
 local padSpawnedRecent = {}
 local holding = {}
 local PAD_LONG_PRESS = 0.5
@@ -855,13 +850,11 @@ end
 autoSniffCtrl = makeAutoToggle("สแกนอัตโนมัติ", SNIFF_INTERVAL, sniffOnce)
 autoDrinkCtrl = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
 autoEatCtrl = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
-end
 
 -- ========== PAGE 2: Assist (ESP) ==========
-do
 local assistPage = scrollPage("Assist")
 
-removePlayerEsp = function(p)
+local function removePlayerEsp(p)
 	local data = playerEsp[p]
 	if data then
 		for _, obj in ipairs(data.objects) do pcall(function() obj:Destroy() end) end
@@ -874,7 +867,7 @@ removePlayerEsp = function(p)
 	end
 end
 
-refreshPlayerEsp = function(p)
+local function refreshPlayerEsp(p)
 	removePlayerEsp(p)
 	if p == LP then return end
 	if not (espPlayersOn or espHealthOn or espBoxOn) then return end
@@ -932,7 +925,7 @@ refreshPlayerEsp = function(p)
 	end
 end
 
-clearEspPlayerConns = function()
+local function clearEspPlayerConns()
 	for _, c in ipairs(espPlayerConns) do pcall(function() c:Disconnect() end) end
 	espPlayerConns = {}
 end
@@ -950,7 +943,7 @@ for _, p in ipairs(Players:GetPlayers()) do hookPlayer(p) end
 table.insert(espPlayerConns, Players.PlayerAdded:Connect(hookPlayer))
 table.insert(espPlayerConns, Players.PlayerRemoving:Connect(removePlayerEsp))
 
-refreshAllEsp = function()
+local function refreshAllEsp()
 	for _, p in ipairs(Players:GetPlayers()) do pcall(refreshPlayerEsp, p) end
 end
 
@@ -1029,7 +1022,7 @@ local function createFoodMarker()
 	return { tag = tag, label = lb }
 end
 
-clearFoodMarkers = function()
+local function clearFoodMarkers()
 	for _, m in ipairs(foodMarkers) do pcall(function() m.tag:Destroy() end) end
 	foodMarkers = {}
 end
@@ -1099,14 +1092,11 @@ espFoodBtn.MouseButton1Click:Connect(function()
 	requestSave()
 end)
 
-end
-
 -- ========== PAGE 3: Player ==========
-do
 local playerPage = scrollPage("Player")
 
 -- Helper สำหรับยิง SprintConnection
-fireSprint = function(state)
+local function fireSprint(state)
 	task.spawn(function()
 		pcall(function()
 			local args = { state }
@@ -1114,7 +1104,7 @@ fireSprint = function(state)
 				:WaitForChild("BaseMoveScript", 2)
 				:WaitForChild("ClientRemotes", 2)
 				:WaitForChild("SprintConnection", 2)
-				:FireServer(table.unpack(args))
+				:FireServer(unpack(args))
 		end)
 	end)
 end
@@ -1181,7 +1171,7 @@ sSpeedWalk = slider(playerPage, "เดินปกติ", MIN_WALK_SPEED, MAX_
 end)
 
 walkToggleBtn = button(playerPage, "เปิดใช้งานความเร็วเดิน: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 32) })
-updateWalkBtn = function()
+local function updateWalkBtn()
 	walkToggleBtn.Text = "เปิดใช้งานความเร็วเดิน: " .. (walkSpeedActive and "เปิด" or "ปิด")
 	walkToggleBtn.BackgroundColor3 = walkSpeedActive and C.accent or C.panel
 end
@@ -1207,7 +1197,7 @@ sSpeedRun = slider(playerPage, "วิ่ง (Shift)", MIN_RUN_SPEED, MAX_RUN_SP
 end)
 
 runToggleBtn = button(playerPage, "เปิดใช้งานความเร็ววิ่ง: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 32) })
-updateRunBtn = function()
+local function updateRunBtn()
 	runToggleBtn.Text = "เปิดใช้งานความเร็ววิ่ง: " .. (runSpeedActive and "เปิด" or "ปิด")
 	runToggleBtn.BackgroundColor3 = runSpeedActive and C.accent or C.panel
 end
@@ -1234,7 +1224,7 @@ runPadLockBtn = button(runPadRow, "ล็อคปุ่ม: ปิด", 12, C.p
 	Size = UDim2.new(0.5, -3, 1, 0),
 })
 
-updateRunPadBtns = function()
+local function updateRunPadBtns()
 	runPadToggleBtn.Text = "ปุ่มลอย 🏃🏻: " .. (runPadOn and "เปิด" or "ปิด")
 	runPadToggleBtn.BackgroundColor3 = runPadOn and C.accent or C.panel
 	runPadLockBtn.Text = "ล็อคปุ่ม: " .. (runPadLocked and "เปิด" or "ปิด")
@@ -1348,7 +1338,7 @@ refreshEntries = function()
 	end
 end
 
-rebuildList = function()
+local function rebuildList()
 	for _, c in ipairs(playerList:GetChildren()) do
 		if c:IsA("GuiButton") then c:Destroy() end
 	end
@@ -1390,10 +1380,7 @@ connect(Players.PlayerRemoving, function(p)
 	task.defer(rebuildList)
 end)
 
-end
-
 -- ========== PAGE 4: Friend ==========
-do
 local friendPage = scrollPage("Friend")
 
 label(friendPage, "ชื่อผู้เล่น", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1524,10 +1511,7 @@ spectateBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
-end
-
 -- ========== PAGE 5: Follow (ขี่แข้น) ==========
-do
 local followPage = scrollPage("Follow")
 
 label(followPage, "ชื่อเป้าหมาย (หรือเลือกจากแท็บผู้เล่น)", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
@@ -1709,10 +1693,7 @@ followBtn.MouseButton1Click:Connect(function()
 	if followOn then stopFollow() else startFollow() end
 end)
 
-end
-
 -- ========== PAGE 6: Settings ==========
-do
 local settingsPage = scrollPage("Settings")
 
 sGuiScale = slider(settingsPage, "ขนาด GUI", 0.6, 1.4, 1, 0.05, "%.2f", function(v)
@@ -1739,11 +1720,10 @@ sRunPadScale = slider(settingsPage, "ขนาดปุ่มวิ่งลอ�
 	requestSave()
 end)
 
-label(settingsPage, "RightShift = ซ่อน / แสดงเมนู\nระบบจำค่า: บันทึก/โหลดอัตโนมัติ", 12, { Size = UDim2.new(1, 0, 0, 34), TextColor3 = C.dim })
+label(settingsPage, "RightShift = ซ่อน / แสดงเมนู
+ระบบจำค่า: บันทึก/โหลดอัตโนมัติ", 12, { Size = UDim2.new(1, 0, 0, 34), TextColor3 = C.dim })
 
-destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 32) })
-
-end
+local destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 32) })
 
 -- ========== LOOPS ==========
 connect(RunService.Heartbeat, function()
@@ -1770,27 +1750,24 @@ end)
 connect(RunService.Heartbeat, function()
 	if espPlayersOn or espBoxOn then
 		local myRoot = getRootPart()
-		local staleEsp = {}
 		for p, data in pairs(playerEsp) do
 			if data.label and data.root then
 				if not data.root.Parent then
-					table.insert(staleEsp, p)
+					pcall(refreshPlayerEsp, p)
 				elseif myRoot then
 					local dist = (data.root.Position - myRoot.Position).Magnitude
 					data.label.Text = (dist <= ESP_NEAR_DISTANCE) and data.name or string.format("%s  %d", data.name, dist)
 				end
 			end
 		end
-		for _, p in ipairs(staleEsp) do pcall(refreshPlayerEsp, p) end
 	end
 	if espHealthOn or espBoxOn then
-		local staleBars = {}
 		for p, bar in pairs(healthBars) do
 			local hum = bar.humanoid
 			if not hum or not hum.Parent then
 				local ch = p.Character
 				hum = ch and ch:FindFirstChildOfClass("Humanoid")
-				if hum then bar.humanoid = hum else table.insert(staleBars, p) end
+				if hum then bar.humanoid = hum else removePlayerEsp(p) end
 			end
 			if hum then
 				local mx = math.max(hum.MaxHealth, 1)
@@ -1801,7 +1778,6 @@ connect(RunService.Heartbeat, function()
 				else bar.fill.BackgroundColor3 = Color3.fromRGB(255, 70, 70) end
 			end
 		end
-		for _, p in ipairs(staleBars) do removePlayerEsp(p) end
 	end
 end)
 
@@ -1849,12 +1825,8 @@ local function destroyAll()
 	espBoxOn = false
 	clearEspPlayerConns()
 	clearFoodMarkers()
-	local espLeftovers = {}
-	for p in pairs(playerEsp) do table.insert(espLeftovers, p) end
-	for _, p in ipairs(espLeftovers) do removePlayerEsp(p) end
-	local barLeftovers = {}
-	for p in pairs(healthBars) do table.insert(barLeftovers, p) end
-	for _, p in ipairs(barLeftovers) do removePlayerEsp(p) end
+	for p in pairs(playerEsp) do removePlayerEsp(p) end
+	for p in pairs(healthBars) do removePlayerEsp(p) end
 	noclipOn = false
 	noclipToken = noclipToken + 1
 	walkSpeedActive = false
