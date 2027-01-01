@@ -221,6 +221,7 @@ local foodToken = 0
 local espHeliOn = false
 local espCarOn = false
 local flingForce = 200
+local flingTouchOn = false
 local espSweepTimer = 0
 local walkSpeedValue = DEFAULT_WALK_SPEED
 local runSpeedValue = DEFAULT_RUN_SPEED
@@ -265,7 +266,8 @@ local autoBiteBtn, noclipBtn
 local sSpeedWalk, sSpeedRun, sJump, sGravity, sFollowDist, sFling
 local setMode, friendDistBox
 local sGuiScale, sFontScale, sPadScale, sRunPadScale
-local setAutoBite, setEspFoodFn, setNoclipFn, setEspHeliFn, setEspCarFn
+local setAutoBite, setEspFoodFn, setNoclipFn, setEspHeliFn, setEspCarFn, setFlingTouchFn
+local flingToggleBtn
 local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp, clearHeliMarkers, clearCarMarkers
 local fireSprint, updateWalkBtn, updateRunBtn, updateRunPadBtns, rebuildList
 local pads, destroyBtn
@@ -284,6 +286,7 @@ local function saveConfig()
 		espHeliOn = espHeliOn,
 		espCarOn = espCarOn,
 		flingForce = flingForce,
+		flingTouchOn = flingTouchOn,
 		autoBite = autoBite,
 		autoSniff = autoSniffCtrl and autoSniffCtrl.job.active or false,
 		autoDrink = autoDrinkCtrl and autoDrinkCtrl.job.active or false,
@@ -2038,47 +2041,19 @@ do
 local trollPage = scrollPage("Troll")
 
 label(trollPage, "ฟังก์ชันแกล้งคน", 14, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
-label(trollPage, "ดีดรถ/เฮลิออกนอกแมพ (คันที่นั่งอยู่ หรือคันที่ใกล้ที่สุด)", 11, { Size = UDim2.new(1, 0, 0, 30), TextColor3 = C.dim, TextWrapped = true })
+label(trollPage, "เปิดสวิตช์แล้วเดินไปหารถที่ไม่มีใครนั่ง รถจะกระเด็น", 12, { Size = UDim2.new(1, 0, 0, 34), TextColor3 = C.dim, TextWrapped = true })
 
 sFling = slider(trollPage, "แรงดีด", 10, 1000, flingForce, 10, "%d", function(v)
 	flingForce = v
 	requestSave()
 end)
 
-local function flingVehicle()
+local flingTouchToken = 0
+local touchCandidates = {}
+
+local function applyTouchFling(rootPart)
 	local myRoot = getRootPart()
-	if not myRoot then notify("ไม่พบตัวละคร") return end
-	local hum = getHumanoid()
-	local targetPart, targetModel
-	if hum and hum.SeatPart then
-		targetPart = hum.SeatPart
-		targetModel = targetPart:FindFirstAncestorOfClass("Model")
-	end
-	if not targetPart then
-		local charModels = {}
-		for _, plr in ipairs(Players:GetPlayers()) do
-			if plr.Character then charModels[plr.Character] = true end
-		end
-		local bestDist = 60
-		local count = 0
-		for _, inst in ipairs(workspace:GetDescendants()) do
-			count = count + 1
-			if count % 3000 == 0 then task.wait() end
-			if inst:IsA("VehicleSeat") or inst:IsA("Seat") then
-				local model = inst:FindFirstAncestorOfClass("Model")
-				if not (model and charModels[model]) then
-					local dist = (inst.Position - myRoot.Position).Magnitude
-					if dist < bestDist then
-						bestDist = dist
-						targetPart = inst
-						targetModel = model
-					end
-				end
-			end
-		end
-	end
-	if not targetPart then notify("ไม่พบรถ/เฮลิใกล้ตัว") return end
-	local rootPart = (targetModel and targetModel.PrimaryPart) or targetPart
+	if not myRoot or not rootPart.Parent then return end
 	local dir = rootPart.Position - myRoot.Position
 	dir = Vector3.new(dir.X, 0, dir.Z)
 	if dir.Magnitude < 1 then
@@ -2089,10 +2064,9 @@ local function flingVehicle()
 	dir = dir.Unit
 	local vel = Vector3.new(dir.X * flingForce, flingForce * 0.8, dir.Z * flingForce)
 	local spin = Vector3.new(flingForce * 0.02, flingForce * 0.01, flingForce * 0.015)
-	notify("ดีดรถออกแมพแล้ว! แรง " .. flingForce)
 	task.spawn(function()
 		local startT = os.clock()
-		while os.clock() - startT < 1.2 do
+		while os.clock() - startT < 1.0 do
 			if not rootPart.Parent then break end
 			pcall(function()
 				rootPart.AssemblyLinearVelocity = vel
@@ -2103,10 +2077,81 @@ local function flingVehicle()
 	end)
 end
 
-local flingBtn = button(trollPage, "ดีดรถออกแมพ", 14, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 40) })
-flingBtn.MouseButton1Click:Connect(function() task.spawn(flingVehicle) end)
+local function refreshTouchCandidates()
+	local found, seen = {}, {}
+	local charModels = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.Character then charModels[plr.Character] = true end
+	end
+	local count = 0
+	for _, inst in ipairs(workspace:GetDescendants()) do
+		count = count + 1
+		if count % 3000 == 0 then task.wait() end
+		if (inst:IsA("VehicleSeat") or inst:IsA("Seat")) and not inst.Occupant then
+			local model = inst:FindFirstAncestorOfClass("Model")
+			if not (model and charModels[model]) then
+				local part = (model and model.PrimaryPart) or inst
+				if part and not seen[part] then
+					seen[part] = true
+					local radius = 8
+					if model then
+						pcall(function()
+							local _, sz = model:GetExtentsSize()
+							radius = math.clamp(math.max(sz.X, sz.Z) * 0.5 + 2.5, 6, 40)
+						end)
+					end
+					table.insert(found, { part = part, seat = inst, radius = radius, cooldown = 0 })
+				end
+			end
+		end
+	end
+	touchCandidates = found
+end
 
-label(trollPage, "เคล็ดลับ: ขึ้นนั่งรถก่อนแล้วค่อยกดดีดจะแรงสุด ถ้ารถอยู่ไกล/คนอื่นขับอยู่ แรงอาจไม่เข้าขึ้นกับสิทธิ์ของเซิร์ฟเวอร์", 11, { Size = UDim2.new(1, 0, 0, 36), TextColor3 = C.dim, TextWrapped = true })
+local function setFlingTouch(state)
+	flingTouchOn = state
+	flingTouchToken = flingTouchToken + 1
+	local token = flingTouchToken
+	if not state then
+		touchCandidates = {}
+		return
+	end
+	task.spawn(function()
+		while flingTouchOn and token == flingTouchToken do
+			refreshTouchCandidates()
+			if not (flingTouchOn and token == flingTouchToken) then return end
+			local waited = 0
+			while flingTouchOn and token == flingTouchToken and waited < 4 do
+				local myRoot = getRootPart()
+				local hum = getHumanoid()
+				if myRoot and not (hum and hum.SeatPart) then
+					for _, cand in ipairs(touchCandidates) do
+						if cand.part.Parent and not cand.seat.Occupant and os.clock() >= cand.cooldown then
+							local dist = (cand.part.Position - myRoot.Position).Magnitude
+							if dist <= cand.radius then
+								cand.cooldown = os.clock() + 3
+								applyTouchFling(cand.part)
+								notify("ดีดรถแล้ว! แรง " .. flingForce)
+							end
+						end
+					end
+				end
+				task.wait(0.1)
+				waited = waited + 0.1
+			end
+		end
+	end)
+end
+setFlingTouchFn = setFlingTouch
+
+flingToggleBtn = button(trollPage, "ดีดรถเมื่อเดินชน: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 40) })
+flingToggleBtn.MouseButton1Click:Connect(function()
+	setFlingTouch(not flingTouchOn)
+	flingToggleBtn.Text = "ดีดรถเมื่อเดินชน: " .. (flingTouchOn and "เปิด" or "ปิด")
+	flingToggleBtn.BackgroundColor3 = flingTouchOn and C.accent or C.panel
+	notify(flingTouchOn and "เปิดดีดรถเมื่อเดินชนแล้ว" or "ปิดดีดรถเมื่อเดินชนแล้ว")
+	requestSave()
+end)
 end
 
 -- ========== LOOPS ==========
@@ -2245,6 +2290,7 @@ local function destroyAll()
 	foodToken = foodToken + 1
 	espHeliOn = false
 	espCarOn = false
+	flingTouchOn = false
 	espPlayersOn = false
 	espHealthOn = false
 	espBoxOn = false
@@ -2292,6 +2338,12 @@ if cfg.espHeliOn ~= nil then espHeliOn = cfg.espHeliOn end
 if cfg.espCarOn ~= nil then espCarOn = cfg.espCarOn end
 if type(cfg.flingForce) == "number" then flingForce = math.clamp(cfg.flingForce, 10, 1000) end
 if sFling then sFling.set(flingForce, false) end
+if cfg.flingTouchOn ~= nil then flingTouchOn = cfg.flingTouchOn end
+if flingToggleBtn then
+	flingToggleBtn.Text = "ดีดรถเมื่อเดินชน: " .. (flingTouchOn and "เปิด" or "ปิด")
+	flingToggleBtn.BackgroundColor3 = flingTouchOn and C.accent or C.panel
+end
+if flingTouchOn and setFlingTouchFn then task.spawn(function() pcall(setFlingTouchFn, true) end) end
 
 if espPlayersBtn then
 	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
