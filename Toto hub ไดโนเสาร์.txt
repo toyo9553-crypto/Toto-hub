@@ -138,6 +138,15 @@ local function button(parent, str, size, color, cb, props)
 	})
 	for k, v in pairs(props or {}) do b[k] = v end
 	corner(b, 12)
+	local glow = new("UIStroke", { Thickness = 2, Transparency = 0.2, Parent = b })
+	local function syncGlow()
+		pcall(function()
+			local c = b.BackgroundColor3
+			glow.Color = Color3.fromRGB(math.min(255, math.floor(c.R * 255) + 70), math.min(255, math.floor(c.G * 255) + 70), math.min(255, math.floor(c.B * 255) + 80))
+		end)
+	end
+	syncGlow()
+	pcall(function() connect(b:GetPropertyChangedSignal("BackgroundColor3"), syncGlow) end)
 	reg(b)
 	if cb then
 		b.MouseButton1Click:Connect(function()
@@ -435,7 +444,6 @@ local logoImg = new("ImageLabel", { Position = UDim2.fromOffset(8, 6), Size = UD
 corner(logoImg, 12)
 label(titleBar, "TOTO HUB", 16, { Position = UDim2.fromOffset(38, 0), Size = UDim2.new(0, 100, 1, 0), Font = Enum.Font.GothamBlack })
 local statusLbl = label(titleBar, "พร้อมใช้งาน", 11, { Position = UDim2.new(0, 140, 0, 0), Size = UDim2.new(1, -180, 1, 0), TextXAlignment = Enum.TextXAlignment.Right, TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
-makeDraggable(titleBar, win, function() return uiScale.Scale end, nil, true)
 makeDraggable(win, win, function() return uiScale.Scale end, nil, true, function(i)
 	local x, y = i.Position.X, i.Position.Y
 	for _, d in ipairs(win:GetDescendants()) do
@@ -454,7 +462,13 @@ makeDraggable(win, win, function() return uiScale.Scale end, nil, true, function
 			end
 		end
 	end
-	return true
+	local wp, wsz = win.AbsolutePosition, win.AbsoluteSize
+	if wsz.X <= 0 or wsz.Y <= 0 then return false end
+	local m = 18
+	if x < wp.X + m or x >= wp.X + wsz.X - m or y < wp.Y + m or y >= wp.Y + wsz.Y - m then
+		return true
+	end
+	return false
 end)
 
 local function notify(msg) statusLbl.Text = msg end
@@ -467,16 +481,20 @@ local function setWinVisible(show)
 	if show then
 		win.Visible = true
 		clampWinToScreen()
-		uiScale.Scale = effectiveWinScale() * 0.8
+		win.Rotation = -360
+		uiScale.Scale = effectiveWinScale() * 0.3
 		TweenService:Create(uiScale, TweenInfo.new(0.28, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = effectiveWinScale() }):Play()
+		TweenService:Create(win, TweenInfo.new(0.28, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), { Rotation = 0 }):Play()
 	else
-		local tw = TweenService:Create(uiScale, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = effectiveWinScale() * 0.8 })
+		local tw = TweenService:Create(uiScale, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Scale = 0.05 })
 		tw:Play()
+		TweenService:Create(win, TweenInfo.new(0.32, Enum.EasingStyle.Quad, Enum.EasingDirection.In), { Rotation = 360 }):Play()
 		task.spawn(function()
 			tw.Completed:Wait()
 			if token == winAnimToken and not winOpen then
 				win.Visible = false
 				uiScale.Scale = effectiveWinScale()
+				win.Rotation = 0
 			end
 		end)
 	end
@@ -519,7 +537,7 @@ local function scrollPage(name)
 end
 
 -- จัดหน้าให้กว้างแนวนอน: แบ่งของเดิมเป็นคอลัมน์ซ้าย->ขวา ไม่ต้องเลื่อนลง (splits = จุดจบของแต่ละคอลัมน์)
-local function wideLayout(page, splits)
+local function wideLayout(page, splits, grow)
 	if not page then return end
 	local items = {}
 	for _, c in ipairs(page:GetChildren()) do
@@ -550,6 +568,9 @@ local function wideLayout(page, splits)
 			if item then
 				order = order + 1
 				item.LayoutOrder = order
+			if grow and grow ~= 1 and type(item.Size.Y.Offset) == "number" and item.Size.Y.Scale == 0 and item.Size.Y.Offset > 1 then
+				item.Size = UDim2.new(item.Size.X.Scale, item.Size.X.Offset, 0, math.floor(item.Size.Y.Offset * grow + 0.5))
+			end
 				item.Parent = columns[ci]
 			end
 		end
@@ -1070,7 +1091,7 @@ autoSniffCtrl = makeAutoToggle("สแกนอัตโนมัติ", SNIFF_
 autoDrinkCtrl = makeAutoToggle("กินน้ำอัตโนมัติ", DRINK_INTERVAL, drinkOnce)
 autoEatCtrl = makeAutoToggle("กินอาหารอัตโนมัติ", EAT_INTERVAL, eatOnce)
 	label(mainPage, "ESP อยู่แท็บช่วยเล่น - ความเร็วอยู่แท็บผู้เล่น", 12, { Size = UDim2.new(1, 0, 0, 40), TextColor3 = C.dim, TextWrapped = true })
-	wideLayout(mainPage, { 3 })
+	wideLayout(mainPage, { 3 }, 1.45)
 end
 
 -- ========== PAGE 2: Assist (ESP) ==========
@@ -1485,7 +1506,7 @@ espCarBtn.MouseButton1Click:Connect(function()
 end)
 
 	label(assistPage, "ระยะสแกน: อาหาร 4,000 - เฮลิคอปเตอร์/รถ 5,000 studs", 12, { Size = UDim2.new(1, 0, 0, 40), TextColor3 = C.dim, TextWrapped = true })
-	wideLayout(assistPage, { 3 })
+	wideLayout(assistPage, { 3 }, 1.5)
 end
 
 -- ========== PAGE 3: Player ==========
@@ -1928,7 +1949,7 @@ spectateBtn.MouseButton1Click:Connect(function()
 end)
 
 	label(friendPage, "พิมพ์ชื่อเพื่อนแล้วเปิดสวิตช์ เพื่อให้เดินตาม/มองตาม", 12, { Size = UDim2.new(1, 0, 0, 44), TextColor3 = C.dim, TextWrapped = true })
-	wideLayout(friendPage, { 3 })
+	wideLayout(friendPage, { 3 }, 1.6)
 end
 
 -- ========== PAGE 5: Follow (ขี่แข้น) ==========
@@ -2115,7 +2136,7 @@ followBtn.MouseButton1Click:Connect(function()
 	if followOn then stopFollow() else startFollow() end
 end)
 
-	wideLayout(followPage, { 5 })
+	wideLayout(followPage, { 5 }, 1.25)
 end
 
 -- ========== PAGE 6: Settings ==========
@@ -2153,7 +2174,7 @@ label(settingsPage, "RightShift = ซ่อน / แสดงเมนู\nร�
 
 destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 42) })
 
-	wideLayout(settingsPage, { 2 })
+	wideLayout(settingsPage, { 2 }, 1.5)
 end
 
 -- ========== PAGE 7: Troll (แกล้งคน) ==========
@@ -2272,7 +2293,7 @@ flingToggleBtn.MouseButton1Click:Connect(function()
 	notify(flingTouchOn and "เปิดดีดรถเมื่อเดินชนแล้ว" or "ปิดดีดรถเมื่อเดินชนแล้ว")
 	requestSave()
 end)
-	wideLayout(trollPage, { 2 })
+	wideLayout(trollPage, { 2 }, 1.7)
 end
 
 -- ========== LOOPS ==========
