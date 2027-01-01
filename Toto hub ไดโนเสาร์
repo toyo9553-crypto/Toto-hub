@@ -218,10 +218,9 @@ local espPlayerConns = {}
 local foodCandidates = {}
 local foodMarkers = {}
 local foodToken = 0
-local espVehicleOn = false
-local vehicleCandidates = {}
-local vehicleMarkers = {}
-local vehicleToken = 0
+local espHeliOn = false
+local espCarOn = false
+local flingForce = 200
 local espSweepTimer = 0
 local walkSpeedValue = DEFAULT_WALK_SPEED
 local runSpeedValue = DEFAULT_RUN_SPEED
@@ -261,13 +260,13 @@ local refreshEntries
 local stopFollow
 local stopFriendFollow
 local stopSpectate
-local espPlayersBtn, espBoxBtn, espHealthBtn, espFoodBtn, espVehicleBtn
+local espPlayersBtn, espBoxBtn, espHealthBtn, espFoodBtn, espHeliBtn, espCarBtn
 local autoBiteBtn, noclipBtn
-local sSpeedWalk, sSpeedRun, sJump, sGravity, sFollowDist
+local sSpeedWalk, sSpeedRun, sJump, sGravity, sFollowDist, sFling
 local setMode, friendDistBox
 local sGuiScale, sFontScale, sPadScale, sRunPadScale
-local setAutoBite, setEspFoodFn, setNoclipFn, setEspVehicleFn
-local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp, clearVehicleMarkers
+local setAutoBite, setEspFoodFn, setNoclipFn, setEspHeliFn, setEspCarFn
+local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp, clearHeliMarkers, clearCarMarkers
 local fireSprint, updateWalkBtn, updateRunBtn, updateRunPadBtns, rebuildList
 local pads, destroyBtn
 
@@ -282,7 +281,9 @@ local function saveConfig()
 		espBoxOn = espBoxOn,
 		espHealthOn = espHealthOn,
 		espFoodOn = espFoodOn,
-		espVehicleOn = espVehicleOn,
+		espHeliOn = espHeliOn,
+		espCarOn = espCarOn,
+		flingForce = flingForce,
 		autoBite = autoBite,
 		autoSniff = autoSniffCtrl and autoSniffCtrl.job.active or false,
 		autoDrink = autoDrinkCtrl and autoDrinkCtrl.job.active or false,
@@ -418,13 +419,14 @@ local tabDefs = {
 	{ "Player", "ผู้เล่น" },
 	{ "Friend", "เพื่อน" },
 	{ "Follow", "ขี่แข้น" },
+	{ "Troll", "แกล้งคน" },
 	{ "Settings", "ตั้งค่า" },
 }
 
 for i, t in ipairs(tabDefs) do
 	tabBtns[t[1]] = button(win, t[2], 11, C.panel, function() showPage(t[1]) end, {
-		Position = UDim2.new((i - 1) / 6, (i == 1) and 10 or 2, 0, 42),
-		Size = UDim2.new(1/6, (i == 1 or i == 6) and -12 or -4, 0, 28),
+		Position = UDim2.new((i - 1) / 7, (i == 1) and 10 or 2, 0, 42),
+		Size = UDim2.new(1/7, (i == 1 or i == 7) and -12 or -4, 0, 28),
 	})
 end
 
@@ -1213,115 +1215,155 @@ espFoodBtn.MouseButton1Click:Connect(function()
 	requestSave()
 end)
 
--- ========== ESP ยานพาหนะ ==========
+-- ========== ESP เฮลิคอปเตอร์ + ESP รถ (แยก 2 ฟังก์ชัน) ==========
 local VEHICLE_MAX_MARKERS = 10
 local VEHICLE_MAX_DISTANCE = 5000
 local VEHICLE_REFRESH_SECONDS = 6
+local HELI_KEYWORDS = { "heli", "chopper", "copter", "apache", "blackhawk", "pilot", "เฮลิ", "ฮอ" }
+local ROTOR_KEYWORDS = { "rotor", "propeller", "blade", "ใบพัด" }
 
-local function collectVehicles()
-	local found, seen = {}, {}
-	local charModels = {}
-	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr.Character then charModels[plr.Character] = true end
+local function isHeliModel(model, seat)
+	local names = string.lower((model and model.Name or "") .. " " .. (seat and seat.Name or ""))
+	for _, kw in ipairs(HELI_KEYWORDS) do
+		if string.find(names, kw, 1, true) then return true end
 	end
-	local function addVehicle(rootInst)
-		local part = toPart(rootInst)
-		if part and not seen[part] then
-			seen[part] = true
-			table.insert(found, { part = part, name = rootInst.Name })
-		end
-	end
-	local count = 0
-	for _, inst in ipairs(workspace:GetDescendants()) do
-		count = count + 1
-		if count % 3000 == 0 then task.wait() end
-		if inst:IsA("VehicleSeat") or inst:IsA("Seat") then
-			local model = inst:FindFirstAncestorOfClass("Model")
-			if not (model and charModels[model]) then
-				addVehicle(model or inst)
+	if model then
+		for _, d in ipairs(model:GetDescendants()) do
+			local n = string.lower(d.Name)
+			for _, kw in ipairs(ROTOR_KEYWORDS) do
+				if string.find(n, kw, 1, true) then return true end
 			end
 		end
 	end
-	return found
+	return false
 end
 
-local function createVehicleMarker()
-	local tag = new("BillboardGui", {
-		AlwaysOnTop = true, MaxDistance = 100000, Size = UDim2.fromOffset(130, 16),
-		StudsOffset = Vector3.new(0, 2, 0), Enabled = false, Parent = playerGuiRef,
-	})
-	local lb = new("TextLabel", {
-		Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, TextColor3 = Color3.fromRGB(110, 210, 255),
-		Font = Enum.Font.GothamBold, TextSize = 11, TextStrokeTransparency = 0.3, Text = "", Parent = tag,
-	})
-	return { tag = tag, label = lb }
-end
-
-clearVehicleMarkers = function()
-	for _, m in ipairs(vehicleMarkers) do pcall(function() m.tag:Destroy() end) end
-	vehicleMarkers = {}
-end
-
-local function updateVehicleMarkers()
-	local myRoot = getRootPart()
-	if not myRoot then return end
-	local origin = myRoot.Position
-	local nearby = {}
-	for _, it in ipairs(vehicleCandidates) do
-		if it.part.Parent then
-			local dist = (it.part.Position - origin).Magnitude
-			if dist <= VEHICLE_MAX_DISTANCE then table.insert(nearby, { item = it, distance = dist }) end
-		end
+local function makeVehicleEsp(kind, labelPrefix, labelColor)
+	local candidates, markers, token = {}, {}, 0
+	local function isOn()
+		if kind == "heli" then return espHeliOn end
+		return espCarOn
 	end
-	table.sort(nearby, function(a, b) return a.distance < b.distance end)
-	for i = 1, VEHICLE_MAX_MARKERS do
-		local m, e = vehicleMarkers[i], nearby[i]
-		if m then
-			if e then
-				m.tag.Adornee = e.item.part
-				m.label.Text = string.format("🚗 %s  %d", e.item.name, e.distance)
-				m.tag.Enabled = true
-			else
-				m.tag.Enabled = false
+	local function clearMarkers()
+		for _, m in ipairs(markers) do pcall(function() m.tag:Destroy() end) end
+		markers = {}
+	end
+	local function collect()
+		local found, seen = {}, {}
+		local charModels = {}
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr.Character then charModels[plr.Character] = true end
+		end
+		local count = 0
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			count = count + 1
+			if count % 3000 == 0 then task.wait() end
+			if inst:IsA("VehicleSeat") or inst:IsA("Seat") then
+				local model = inst:FindFirstAncestorOfClass("Model")
+				if not (model and charModels[model]) then
+					local heli = isHeliModel(model, inst)
+					if (kind == "heli" and heli) or (kind == "car" and not heli) then
+						local rootInst = model or inst
+						local part = toPart(rootInst) or inst
+						if part and not seen[part] then
+							seen[part] = true
+							table.insert(found, { part = part, name = rootInst.Name })
+						end
+					end
+				end
+			end
+		end
+		return found
+	end
+	local function updateMarkers()
+		local myRoot = getRootPart()
+		if not myRoot then return end
+		local origin = myRoot.Position
+		local nearby = {}
+		for _, it in ipairs(candidates) do
+			if it.part.Parent then
+				local dist = (it.part.Position - origin).Magnitude
+				if dist <= VEHICLE_MAX_DISTANCE then table.insert(nearby, { item = it, distance = dist }) end
+			end
+		end
+		table.sort(nearby, function(a, b) return a.distance < b.distance end)
+		for i = 1, VEHICLE_MAX_MARKERS do
+			local m, e = markers[i], nearby[i]
+			if m then
+				if e then
+					m.tag.Adornee = e.item.part
+					m.label.Text = string.format("%s %s  %d", labelPrefix, e.item.name, e.distance)
+					m.tag.Enabled = true
+				else
+					m.tag.Enabled = false
+				end
 			end
 		end
 	end
+	local function set(state)
+		if kind == "heli" then espHeliOn = state else espCarOn = state end
+		token = token + 1
+		local myToken = token
+		if not state then
+			clearMarkers()
+			candidates = {}
+			return
+		end
+		clearMarkers()
+		for _ = 1, VEHICLE_MAX_MARKERS do
+			local tag = new("BillboardGui", {
+				AlwaysOnTop = true, MaxDistance = 100000, Size = UDim2.fromOffset(140, 16),
+				StudsOffset = Vector3.new(0, 2, 0), Enabled = false, Parent = playerGuiRef,
+			})
+			local lb = new("TextLabel", {
+				Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1, TextColor3 = labelColor,
+				Font = Enum.Font.GothamBold, TextSize = 11, TextStrokeTransparency = 0.3, Text = "", Parent = tag,
+			})
+			table.insert(markers, { tag = tag, label = lb })
+		end
+		task.spawn(function()
+			while isOn() and myToken == token do
+				candidates = collect()
+				if not (isOn() and myToken == token) then return end
+				local waited = 0
+				while isOn() and myToken == token and waited < VEHICLE_REFRESH_SECONDS do
+					task.wait(0.5)
+					waited = waited + 0.5
+					if #candidates > 0 then updateMarkers() end
+				end
+			end
+		end)
+	end
+	return { set = set, clear = clearMarkers }
 end
 
-local function setEspVehicle(state)
-	espVehicleOn = state
-	vehicleToken = vehicleToken + 1
-	local token = vehicleToken
-	if not state then
-		clearVehicleMarkers()
-		vehicleCandidates = {}
-		return
-	end
-	clearVehicleMarkers()
-	for _ = 1, VEHICLE_MAX_MARKERS do table.insert(vehicleMarkers, createVehicleMarker()) end
+local heliEsp = makeVehicleEsp("heli", "🚁", Color3.fromRGB(255, 170, 80))
+local carEsp = makeVehicleEsp("car", "🚗", Color3.fromRGB(110, 210, 255))
+setEspHeliFn = heliEsp.set
+setEspCarFn = carEsp.set
+clearHeliMarkers = heliEsp.clear
+clearCarMarkers = carEsp.clear
+
+espHeliBtn = button(assistPage, "ESP เฮลิคอปเตอร์: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espHeliBtn.MouseButton1Click:Connect(function()
+	espHeliOn = not espHeliOn
+	espHeliBtn.Text = "ESP เฮลิคอปเตอร์: " .. (espHeliOn and "เปิด" or "ปิด")
+	espHeliBtn.BackgroundColor3 = espHeliOn and C.accent or C.panel
 	task.spawn(function()
-		while espVehicleOn and token == vehicleToken do
-			vehicleCandidates = collectVehicles()
-			if not (espVehicleOn and token == vehicleToken) then return end
-			local waited = 0
-			while espVehicleOn and token == vehicleToken and waited < VEHICLE_REFRESH_SECONDS do
-				task.wait(0.5)
-				waited = waited + 0.5
-				if #vehicleCandidates > 0 then updateVehicleMarkers() end
-			end
-		end
+		local ok, err = pcall(function() heliEsp.set(espHeliOn) end)
+		if not ok then warn("[ESP Heli] " .. tostring(err)) end
 	end)
-end
-setEspVehicleFn = setEspVehicle
+	requestSave()
+end)
 
-espVehicleBtn = button(assistPage, "ESP ยานพาหนะ: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
-espVehicleBtn.MouseButton1Click:Connect(function()
-	espVehicleOn = not espVehicleOn
-	espVehicleBtn.Text = "ESP ยานพาหนะ: " .. (espVehicleOn and "เปิด" or "ปิด")
-	espVehicleBtn.BackgroundColor3 = espVehicleOn and C.accent or C.panel
+espCarBtn = button(assistPage, "ESP รถ: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 36) })
+espCarBtn.MouseButton1Click:Connect(function()
+	espCarOn = not espCarOn
+	espCarBtn.Text = "ESP รถ: " .. (espCarOn and "เปิด" or "ปิด")
+	espCarBtn.BackgroundColor3 = espCarOn and C.accent or C.panel
 	task.spawn(function()
-		local ok, err = pcall(function() setEspVehicle(espVehicleOn) end)
-		if not ok then warn("[ESP Vehicle] " .. tostring(err)) end
+		local ok, err = pcall(function() carEsp.set(espCarOn) end)
+		if not ok then warn("[ESP Car] " .. tostring(err)) end
 	end)
 	requestSave()
 end)
@@ -1991,6 +2033,82 @@ destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70),
 
 end
 
+-- ========== PAGE 7: Troll (แกล้งคน) ==========
+do
+local trollPage = scrollPage("Troll")
+
+label(trollPage, "ฟังก์ชันแกล้งคน", 14, { Size = UDim2.new(1, 0, 0, 20), Font = Enum.Font.GothamBold })
+label(trollPage, "ดีดรถ/เฮลิออกนอกแมพ (คันที่นั่งอยู่ หรือคันที่ใกล้ที่สุด)", 11, { Size = UDim2.new(1, 0, 0, 30), TextColor3 = C.dim, TextWrapped = true })
+
+sFling = slider(trollPage, "แรงดีด", 10, 1000, flingForce, 10, "%d", function(v)
+	flingForce = v
+	requestSave()
+end)
+
+local function flingVehicle()
+	local myRoot = getRootPart()
+	if not myRoot then notify("ไม่พบตัวละคร") return end
+	local hum = getHumanoid()
+	local targetPart, targetModel
+	if hum and hum.SeatPart then
+		targetPart = hum.SeatPart
+		targetModel = targetPart:FindFirstAncestorOfClass("Model")
+	end
+	if not targetPart then
+		local charModels = {}
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr.Character then charModels[plr.Character] = true end
+		end
+		local bestDist = 60
+		local count = 0
+		for _, inst in ipairs(workspace:GetDescendants()) do
+			count = count + 1
+			if count % 3000 == 0 then task.wait() end
+			if inst:IsA("VehicleSeat") or inst:IsA("Seat") then
+				local model = inst:FindFirstAncestorOfClass("Model")
+				if not (model and charModels[model]) then
+					local dist = (inst.Position - myRoot.Position).Magnitude
+					if dist < bestDist then
+						bestDist = dist
+						targetPart = inst
+						targetModel = model
+					end
+				end
+			end
+		end
+	end
+	if not targetPart then notify("ไม่พบรถ/เฮลิใกล้ตัว") return end
+	local rootPart = (targetModel and targetModel.PrimaryPart) or targetPart
+	local dir = rootPart.Position - myRoot.Position
+	dir = Vector3.new(dir.X, 0, dir.Z)
+	if dir.Magnitude < 1 then
+		local look = rootPart.CFrame.LookVector
+		dir = Vector3.new(look.X, 0, look.Z)
+	end
+	if dir.Magnitude < 0.01 then dir = Vector3.new(0, 0, 1) end
+	dir = dir.Unit
+	local vel = Vector3.new(dir.X * flingForce, flingForce * 0.8, dir.Z * flingForce)
+	local spin = Vector3.new(flingForce * 0.02, flingForce * 0.01, flingForce * 0.015)
+	notify("ดีดรถออกแมพแล้ว! แรง " .. flingForce)
+	task.spawn(function()
+		local startT = os.clock()
+		while os.clock() - startT < 1.2 do
+			if not rootPart.Parent then break end
+			pcall(function()
+				rootPart.AssemblyLinearVelocity = vel
+				rootPart.AssemblyAngularVelocity = spin
+			end)
+			task.wait()
+		end
+	end)
+end
+
+local flingBtn = button(trollPage, "ดีดรถออกแมพ", 14, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 40) })
+flingBtn.MouseButton1Click:Connect(function() task.spawn(flingVehicle) end)
+
+label(trollPage, "เคล็ดลับ: ขึ้นนั่งรถก่อนแล้วค่อยกดดีดจะแรงสุด ถ้ารถอยู่ไกล/คนอื่นขับอยู่ แรงอาจไม่เข้าขึ้นกับสิทธิ์ของเซิร์ฟเวอร์", 11, { Size = UDim2.new(1, 0, 0, 36), TextColor3 = C.dim, TextWrapped = true })
+end
+
 -- ========== LOOPS ==========
 connect(RunService.Heartbeat, function()
 	local hum = getHumanoid()
@@ -2125,14 +2243,15 @@ local function destroyAll()
 	if autoEatCtrl then autoEatCtrl.set(false, true) end
 	espFoodOn = false
 	foodToken = foodToken + 1
-	espVehicleOn = false
-	vehicleToken = vehicleToken + 1
+	espHeliOn = false
+	espCarOn = false
 	espPlayersOn = false
 	espHealthOn = false
 	espBoxOn = false
 	clearEspPlayerConns()
 	clearFoodMarkers()
-	if clearVehicleMarkers then pcall(clearVehicleMarkers) end
+	if clearHeliMarkers then pcall(clearHeliMarkers) end
+	if clearCarMarkers then pcall(clearCarMarkers) end
 	local espLeftovers = {}
 	for p in pairs(playerEsp) do table.insert(espLeftovers, p) end
 	for _, p in ipairs(espLeftovers) do removePlayerEsp(p) end
@@ -2168,7 +2287,11 @@ if cfg.espPlayersOn ~= nil then espPlayersOn = cfg.espPlayersOn end
 if cfg.espBoxOn ~= nil then espBoxOn = cfg.espBoxOn end
 if cfg.espHealthOn ~= nil then espHealthOn = cfg.espHealthOn end
 if cfg.espFoodOn ~= nil then espFoodOn = cfg.espFoodOn end
-if cfg.espVehicleOn ~= nil then espVehicleOn = cfg.espVehicleOn end
+if cfg.espVehicleOn ~= nil then espHeliOn = cfg.espVehicleOn; espCarOn = cfg.espVehicleOn end
+if cfg.espHeliOn ~= nil then espHeliOn = cfg.espHeliOn end
+if cfg.espCarOn ~= nil then espCarOn = cfg.espCarOn end
+if type(cfg.flingForce) == "number" then flingForce = math.clamp(cfg.flingForce, 10, 1000) end
+if sFling then sFling.set(flingForce, false) end
 
 if espPlayersBtn then
 	espPlayersBtn.Text = "ESP ผู้เล่น (ชื่อ): " .. (espPlayersOn and "เปิด" or "ปิด")
@@ -2186,13 +2309,18 @@ if espFoodBtn then
 	espFoodBtn.Text = "ESP อาหาร: " .. (espFoodOn and "เปิด" or "ปิด")
 	espFoodBtn.BackgroundColor3 = espFoodOn and C.accent or C.panel
 end
-if espVehicleBtn then
-	espVehicleBtn.Text = "ESP ยานพาหนะ: " .. (espVehicleOn and "เปิด" or "ปิด")
-	espVehicleBtn.BackgroundColor3 = espVehicleOn and C.accent or C.panel
+if espHeliBtn then
+	espHeliBtn.Text = "ESP เฮลิคอปเตอร์: " .. (espHeliOn and "เปิด" or "ปิด")
+	espHeliBtn.BackgroundColor3 = espHeliOn and C.accent or C.panel
+end
+if espCarBtn then
+	espCarBtn.Text = "ESP รถ: " .. (espCarOn and "เปิด" or "ปิด")
+	espCarBtn.BackgroundColor3 = espCarOn and C.accent or C.panel
 end
 refreshAllEsp()
 if espFoodOn and setEspFoodFn then task.spawn(function() pcall(setEspFoodFn, true) end) end
-if espVehicleOn and setEspVehicleFn then task.spawn(function() pcall(setEspVehicleFn, true) end) end
+if espHeliOn and setEspHeliFn then task.spawn(function() pcall(setEspHeliFn, true) end) end
+if espCarOn and setEspCarFn then task.spawn(function() pcall(setEspCarFn, true) end) end
 
 if cfg.autoBite and setAutoBite then setAutoBite(true, true) end
 if cfg.autoSniff and autoSniffCtrl then autoSniffCtrl.set(true, true) end
