@@ -272,9 +272,12 @@ local orbitSpeed = 60
 local orbitAngle = 0
 local padScale = 1
 local guiScaleValue = 1
+local saveAutoMaster = true
+local saveSelectOpen = false
+local saveCats = { speed = true, esp = true, auto = true, follow = true, troll = true }
 local winOpen = true
 
-local followBox, winBaseW, winBaseH, scrollHandle, scrollTrack, updateScrollHandle
+local followBox, winBaseW, winBaseH, scrollHandle, scrollTrack, updateScrollHandle, pickerLists, friendBox, delDrinkPadBtn, delEatPadBtn, refreshPadDeleteBtns, makePlayerPicker
 local refreshCard
 local refreshEntries
 local stopFollow
@@ -289,7 +292,7 @@ local setAutoBite, setEspFoodFn, setNoclipFn, setEspHeliFn, setEspCarFn, setFlin
 local flingToggleBtn
 local removePlayerEsp, refreshPlayerEsp, clearEspPlayerConns, clearFoodMarkers, refreshAllEsp, clearHeliMarkers, clearCarMarkers
 local fireSprint, updateWalkBtn, updateRunBtn, updateRunPadBtns, rebuildList
-local pads, destroyBtn
+local pads, destroyBtn, updateSaveUI
 
 -- ========== CONFIG PERSISTENCE ==========
 local CONFIG_FILE = "TotoHub_Dino_Config.json"
@@ -297,38 +300,60 @@ local CONFIG_FOLDER = "toto_hub"
 local CONFIG_PATHS = { CONFIG_FILE, CONFIG_FOLDER .. "/" .. CONFIG_FILE }
 
 local function saveConfig()
+	local cats = saveCats or {}
 	local data = {
-		espPlayersOn = espPlayersOn,
-		espBoxOn = espBoxOn,
-		espHealthOn = espHealthOn,
-		espFoodOn = espFoodOn,
-		espHeliOn = espHeliOn,
-		espCarOn = espCarOn,
-		flingForce = flingForce,
-		flingTouchOn = flingTouchOn,
-		autoBite = autoBite,
-		autoSniff = autoSniffCtrl and autoSniffCtrl.job.active or false,
-		autoDrink = autoDrinkCtrl and autoDrinkCtrl.job.active or false,
-		autoEat = autoEatCtrl and autoEatCtrl.job.active or false,
-		walkSpeedActive = walkSpeedActive,
-		runSpeedActive = runSpeedActive,
-		walkSpeedValue = walkSpeedValue,
-		runSpeedValue = runSpeedValue,
-		runPadOn = runPadOn,
-		runPadLocked = runPadLocked,
-		runPadScale = runPadScale,
-		jumpActive = jumpActive,
-		jumpValue = jumpValue,
-		gravityActive = gravityActive,
-		gravityValue = gravityValue,
-		noclipOn = noclipOn,
 		padScale = padScale,
+		runPadScale = runPadScale,
 		guiScaleValue = guiScaleValue,
 		fontScale = fontScale,
-		followDistance = followDistance,
-		followMode = followMode,
-		friendDistance = friendDistance,
+		saveAutoMaster = saveAutoMaster,
+		saveSelectOpen = saveSelectOpen,
+		saveCats = {
+			speed = cats.speed and true or false,
+			esp = cats.esp and true or false,
+			auto = cats.auto and true or false,
+			follow = cats.follow and true or false,
+			troll = cats.troll and true or false,
+		},
 	}
+	if saveAutoMaster then
+		if cats.speed then
+			data.walkSpeedActive = walkSpeedActive
+			data.runSpeedActive = runSpeedActive
+			data.walkSpeedValue = walkSpeedValue
+			data.runSpeedValue = runSpeedValue
+			data.runPadOn = runPadOn
+			data.runPadLocked = runPadLocked
+			data.jumpActive = jumpActive
+			data.jumpValue = jumpValue
+			data.gravityActive = gravityActive
+			data.gravityValue = gravityValue
+			data.noclipOn = noclipOn
+		end
+		if cats.esp then
+			data.espPlayersOn = espPlayersOn
+			data.espBoxOn = espBoxOn
+			data.espHealthOn = espHealthOn
+			data.espFoodOn = espFoodOn
+			data.espHeliOn = espHeliOn
+			data.espCarOn = espCarOn
+		end
+		if cats.auto then
+			data.autoBite = autoBite
+			data.autoSniff = autoSniffCtrl and autoSniffCtrl.job.active or false
+			data.autoDrink = autoDrinkCtrl and autoDrinkCtrl.job.active or false
+			data.autoEat = autoEatCtrl and autoEatCtrl.job.active or false
+		end
+		if cats.follow then
+			data.followDistance = followDistance
+			data.followMode = followMode
+			data.friendDistance = friendDistance
+		end
+		if cats.troll then
+			data.flingForce = flingForce
+			data.flingTouchOn = flingTouchOn
+		end
+	end
 	local ok, json = pcall(function() return HttpService:JSONEncode(data) end)
 	if ok and json then
 		pcall(function() if makefolder then makefolder(CONFIG_FOLDER) end end)
@@ -1000,6 +1025,7 @@ local function createPad(padTitle, action)
 	end)
 
 	pads[padTitle] = pad
+	if refreshPadDeleteBtns then refreshPadDeleteBtns() end
 end
 
 local function attachLongPress(btn, padTitle, action)
@@ -1806,48 +1832,66 @@ noclipBtn.MouseButton1Click:Connect(function()
 	requestSave()
 end)
 
-new("Frame", { Size = UDim2.new(1, 0, 0, 1), BackgroundColor3 = C.gray, BorderSizePixel = 0, Parent = playerPage })
+pickerLists = {}
 
-label(playerPage, "ผู้เล่นในเซิร์ฟเวอร์ (กดเพื่อเลือกเป้าหมาย)", 12, { Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold })
-	local playerList = new("ScrollingFrame", { Size = UDim2.new(1, 0, 0, 150), BackgroundTransparency = 1, BorderSizePixel = 0, Parent = playerPage, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3 })
-new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = playerList })
+makePlayerPicker = function(parent, mode)
+	label(parent, "ผู้เล่นในเซิร์ฟเวอร์ (กดเพื่อเลือก)", 12, { Size = UDim2.new(1, 0, 0, 18), Font = Enum.Font.GothamBold })
+	local list = new("ScrollingFrame", { Size = UDim2.new(1, 0, 0, 110), BackgroundTransparency = 1, BorderSizePixel = 0, Parent = parent, CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3 })
+	new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder, Parent = list })
+	local picker = { list = list, entries = {}, mode = mode }
+	function picker.rebuild()
+		for _, c in ipairs(list:GetChildren()) do
+			if c:IsA("GuiButton") then c:Destroy() end
+		end
+		for p in pairs(picker.entries) do picker.entries[p] = nil end
+		for _, p in ipairs(Players:GetPlayers()) do
+			if p ~= LP then
+				local b = new("TextButton", {
+					Text = "", Size = UDim2.new(1, -4, 0, 38), BackgroundColor3 = C.panel,
+					BorderSizePixel = 0, AutoButtonColor = true, Active = true, Parent = list,
+				})
+				corner(b, 8)
+				local img = new("ImageLabel", {
+					Position = UDim2.fromOffset(4, 4), Size = UDim2.fromOffset(30, 30),
+					BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Parent = b,
+				})
+				corner(img, 6)
+				thumb(p.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48, img)
+				label(b, p.DisplayName, 12, { Position = UDim2.fromOffset(38, 4), Size = UDim2.new(1, -42, 0, 16), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
+				label(b, "@" .. p.Name, 11, { Position = UDim2.fromOffset(38, 20), Size = UDim2.new(1, -42, 0, 14), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
+				b.MouseButton1Click:Connect(function()
+					if mode == "friend" then
+						if friendBox then friendBox.Text = p.Name end
+						notify("เพื่อน: " .. p.DisplayName)
+					else
+						followTarget = p
+						if refreshEntries then refreshEntries() end
+						if followBox then followBox.Text = p.Name end
+						if refreshCard then refreshCard() end
+						notify("เป้าหมาย: " .. p.DisplayName)
+					end
+					for pl, bb in pairs(picker.entries) do bb.BackgroundColor3 = (pl == p) and Color3.fromRGB(70, 50, 130) or C.panel end
+				end)
+				picker.entries[p] = b
+			end
+		end
+	end
+	table.insert(pickerLists, picker)
+	picker.rebuild()
+	return picker
+end
 
-local entries = {}
 refreshEntries = function()
-	for p, b in pairs(entries) do
-		b.BackgroundColor3 = (p == followTarget) and Color3.fromRGB(70, 50, 130) or C.panel
+	for _, pk in ipairs(pickerLists or {}) do
+		if pk.mode ~= "friend" then
+			for pl, bb in pairs(pk.entries) do bb.BackgroundColor3 = (pl == followTarget) and Color3.fromRGB(70, 50, 130) or C.panel end
+		end
 	end
 end
 
 rebuildList = function()
-	for _, c in ipairs(playerList:GetChildren()) do
-		if c:IsA("GuiButton") then c:Destroy() end
-	end
-	entries = {}
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LP then
-			local b = new("TextButton", {
-				Text = "", Size = UDim2.new(1, -4, 0, 38), BackgroundColor3 = C.panel,
-				BorderSizePixel = 0, AutoButtonColor = true, Active = true, Parent = playerList,
-			})
-			corner(b, 8)
-			local img = new("ImageLabel", {
-				Position = UDim2.fromOffset(4, 4), Size = UDim2.fromOffset(30, 30),
-				BackgroundColor3 = Color3.fromRGB(45, 45, 60), BorderSizePixel = 0, Parent = b,
-			})
-			corner(img, 6)
-			thumb(p.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size48x48, img)
-			label(b, p.DisplayName, 12, { Position = UDim2.fromOffset(38, 4), Size = UDim2.new(1, -42, 0, 16), Font = Enum.Font.GothamBold, TextTruncate = Enum.TextTruncate.AtEnd })
-			label(b, "@" .. p.Name, 11, { Position = UDim2.fromOffset(38, 20), Size = UDim2.new(1, -42, 0, 14), TextColor3 = C.dim, TextTruncate = Enum.TextTruncate.AtEnd })
-			b.MouseButton1Click:Connect(function()
-				followTarget = p
-				if refreshEntries then refreshEntries() end
-				if followBox then followBox.Text = p.Name end
-				if refreshCard then refreshCard() end
-				notify("เป้าหมาย: " .. p.DisplayName)
-			end)
-			entries[p] = b
-		end
+	for _, pk in ipairs(pickerLists or {}) do
+		pk.rebuild()
 	end
 end
 
@@ -1861,7 +1905,7 @@ connect(Players.PlayerRemoving, function(p)
 	task.defer(rebuildList)
 end)
 
-	wideLayout(playerPage, winBaseW >= 760 and { 6, 15 } or { 9 })
+	wideLayout(playerPage, winBaseW >= 760 and { 6, 12 } or { 9 })
 end
 
 -- ========== PAGE 4: Friend ==========
@@ -1869,7 +1913,7 @@ do
 local friendPage = scrollPage("Friend")
 
 label(friendPage, "ชื่อผู้เล่น", 12, { Size = UDim2.new(1, 0, 0, 18), TextColor3 = C.dim })
-local friendBox = new("TextBox", {
+friendBox = new("TextBox", {
 	Size = UDim2.new(1, 0, 0, 40), BackgroundColor3 = C.panel, BorderSizePixel = 0,
 	PlaceholderText = "พิมพ์ชื่อเพื่อน", Text = "", ClearTextOnFocus = false, TextColor3 = C.text,
 	PlaceholderColor3 = C.dim, Font = Enum.Font.GothamBold, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left, Parent = friendPage,
@@ -1997,8 +2041,9 @@ spectateBtn.MouseButton1Click:Connect(function()
 	end)
 end)
 
+	makePlayerPicker(friendPage, "friend")
 	label(friendPage, "พิมพ์ชื่อเพื่อนแล้วเปิดสวิตช์ เพื่อให้เดินตาม/มองตาม", 12, { Size = UDim2.new(1, 0, 0, 44), TextColor3 = C.dim, TextWrapped = true })
-	wideLayout(friendPage, { 3 }, 1.6)
+	wideLayout(friendPage, { 4 }, 1.6)
 end
 
 -- ========== PAGE 5: Follow (ขี่แข้น) ==========
@@ -2185,7 +2230,8 @@ followBtn.MouseButton1Click:Connect(function()
 	if followOn then stopFollow() else startFollow() end
 end)
 
-	wideLayout(followPage, { 4 }, 1.25)
+	makePlayerPicker(followPage, "follow")
+	wideLayout(followPage, { 5 }, 1.25)
 end
 
 -- ========== PAGE 6: Settings ==========
@@ -2219,11 +2265,86 @@ sRunPadScale = slider(settingsPage, "ขนาดปุ่มวิ่งลอ�
 	requestSave()
 end)
 
+local function deletePad(padTitle)
+	local pad = pads[padTitle]
+	if not pad then return end
+	pads[padTitle] = nil
+	pad:Destroy()
+	if refreshPadDeleteBtns then refreshPadDeleteBtns() end
+	notify("ลบปุ่ม " .. padTitle .. " แล้ว")
+end
+
+refreshPadDeleteBtns = function()
+	if delDrinkPadBtn then delDrinkPadBtn.Visible = pads["กินน้ำ"] ~= nil end
+	if delEatPadBtn then delEatPadBtn.Visible = pads["กินหญ้า/เนื้อ"] ~= nil end
+end
+
+delDrinkPadBtn = button(settingsPage, "ลบปุ่มกินน้ำ", 13, Color3.fromRGB(200, 110, 90), nil, { Size = UDim2.new(1, 0, 0, 42), Visible = false })
+delDrinkPadBtn.MouseButton1Click:Connect(function() deletePad("กินน้ำ") end)
+
+delEatPadBtn = button(settingsPage, "ลบปุ่มกินหญ้า/เนื้อ", 13, Color3.fromRGB(200, 110, 90), nil, { Size = UDim2.new(1, 0, 0, 42), Visible = false })
+delEatPadBtn.MouseButton1Click:Connect(function() deletePad("กินหญ้า/เนื้อ") end)
+
+refreshPadDeleteBtns()
+
 label(settingsPage, "RightShift = ซ่อน / แสดงเมนู\nระบบจำค่า: บันทึก/โหลดอัตโนมัติ", 12, { Size = UDim2.new(1, 0, 0, 46), TextColor3 = C.dim })
 
 destroyBtn = button(settingsPage, "ลบ GUI", 13, Color3.fromRGB(220, 70, 70), nil, { Size = UDim2.new(1, 0, 0, 42) })
 
-	wideLayout(settingsPage, { 2, 4 }, 1.5)
+local saveSelectBtn = button(settingsPage, "เลือกการบันทึก: ปิด", 13, C.panel, nil, { Size = UDim2.new(1, 0, 0, 42) })
+local saveCatBtns = {}
+local function makeSaveCat(key, labelText)
+	local b = button(settingsPage, labelText .. ": เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 42), Visible = false })
+	b.MouseButton1Click:Connect(function()
+		saveCats[key] = not saveCats[key]
+		if updateSaveUI then updateSaveUI() end
+		requestSave()
+	end)
+	saveCatBtns[key] = b
+	return b
+end
+makeSaveCat("speed", "บันทึกความเร็ว")
+makeSaveCat("esp", "บันทึก ESP")
+makeSaveCat("auto", "บันทึกออโต้")
+makeSaveCat("follow", "บันทึกการติดตาม")
+makeSaveCat("troll", "บันทึกแกล้งคน")
+
+local saveMasterBtn = button(settingsPage, "ใช้งานบันทึกอัตโนมัติ: เปิด", 13, C.accent, nil, { Size = UDim2.new(1, 0, 0, 42) })
+
+updateSaveUI = function()
+	saveSelectBtn.Text = "เลือกการบันทึก: " .. (saveSelectOpen and "เปิด" or "ปิด")
+	saveSelectBtn.BackgroundColor3 = saveSelectOpen and C.accent or C.panel
+	saveMasterBtn.Text = "ใช้งานบันทึกอัตโนมัติ: " .. (saveAutoMaster and "เปิด" or "ปิด")
+	saveMasterBtn.BackgroundColor3 = saveAutoMaster and C.accent or C.panel
+	local function setCat(key, labelText)
+		local b = saveCatBtns[key]
+		if not b then return end
+		b.Visible = saveSelectOpen
+		b.Text = labelText .. ": " .. (saveCats[key] and "เปิด" or "ปิด")
+		b.BackgroundColor3 = saveCats[key] and C.accent or C.panel
+	end
+	setCat("speed", "บันทึกความเร็ว")
+	setCat("esp", "บันทึก ESP")
+	setCat("auto", "บันทึกออโต้")
+	setCat("follow", "บันทึกการติดตาม")
+	setCat("troll", "บันทึกแกล้งคน")
+end
+
+saveSelectBtn.MouseButton1Click:Connect(function()
+	saveSelectOpen = not saveSelectOpen
+	if updateSaveUI then updateSaveUI() end
+	requestSave()
+end)
+
+saveMasterBtn.MouseButton1Click:Connect(function()
+	saveAutoMaster = not saveAutoMaster
+	if updateSaveUI then updateSaveUI() end
+	requestSave()
+end)
+
+updateSaveUI()
+
+	wideLayout(settingsPage, { 6 }, 1.5)
 end
 
 -- ========== PAGE 7: Troll (แกล้งคน) ==========
@@ -2765,6 +2886,15 @@ if cfg.padScale then
 	padScale = cfg.padScale
 	if sPadScale then sPadScale.set(padScale, false) end
 end
+
+if cfg.saveAutoMaster ~= nil then saveAutoMaster = cfg.saveAutoMaster and true or false end
+if cfg.saveSelectOpen ~= nil then saveSelectOpen = cfg.saveSelectOpen and true or false end
+if type(cfg.saveCats) == "table" then
+	for _, k in ipairs({ "speed", "esp", "auto", "follow", "troll" }) do
+		if cfg.saveCats[k] ~= nil then saveCats[k] = cfg.saveCats[k] and true or false end
+	end
+end
+if updateSaveUI then updateSaveUI() end
 
 if type(cfg.guiScaleValue) == "number" then guiScaleValue = math.clamp(cfg.guiScaleValue, 0.6, 1.4) end
 if sGuiScale then sGuiScale.set(guiScaleValue, false) end
